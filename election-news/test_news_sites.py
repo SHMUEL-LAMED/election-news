@@ -120,5 +120,31 @@ class NewsSiteMedia(unittest.TestCase):
             collector.article('https://www.ynet.co.il/entertainment/article/abc')
 
 
+class EmessClips(unittest.TestCase):
+    def setUp(self):
+        collector.EMESS_ITEMS.clear()
+
+    def test_recent_news_clips_only(self):
+        audio = 'https://www.emess.co.il/wp-content/uploads/2026/11/clip.mp3'
+        items = [
+            {'id': 1, 'post_type': 'post', 'title': 'המו&quot;מ החרדי | האזינו', 'date_iso': now_iso(), 'audios_in_content': [{'audio_file': audio}]},
+            {'id': 2, 'post_type': 'aryo_programs', 'title': 'הדף היומי', 'date_iso': now_iso(), 'audios_in_content': [{'audio_file': audio}]},
+            {'id': 3, 'post_type': 'post', 'title': 'ישן מאוד', 'date_iso': now_iso(30), 'audios_in_content': [{'audio_file': audio}]},
+            {'id': 4, 'post_type': 'post', 'title': 'קובץ זר', 'date_iso': now_iso(), 'audios_in_content': [{'audio_file': 'https://evil.example/a.mp3'}]},
+            {'id': 5, 'post_type': 'post', 'title': 'הטרדה מינית בעיר', 'date_iso': now_iso(), 'audios_in_content': [{'audio_file': audio}]},
+        ]
+        found = {}
+        with mock.patch.object(collector, 'fetch', lambda *a, **k: json.dumps(items).encode()):
+            collector.discover_sites(['emess'], lambda url, title: found.setdefault(url, title) is not None)
+        self.assertEqual(found, {'https://www.emess.co.il/radio/1': 'המו"מ החרדי'})
+        self.assertEqual(collector.article('https://www.emess.co.il/radio/1'), ('המו"מ החרדי', [audio]))
+        self.assertTrue(collector.site_article('https://www.emess.co.il/radio/1'))
+
+    def test_item_outside_feed_is_not_guessed(self):
+        with self.assertRaises(ValueError) as caught:
+            collector.article('https://www.emess.co.il/radio/999')
+        self.assertIn(str(caught.exception), collector.IGNORED_OUTCOMES)
+
+
 if __name__ == '__main__':
     unittest.main()

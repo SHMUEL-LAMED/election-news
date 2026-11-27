@@ -67,7 +67,8 @@ const SOURCES = [
  {id:'jdn',name:'JDN',url:'https://www.jdn.co.il/',host:'jdn.co.il',article:/^\/(?:news|flashes|municipal|economy|j_world)\/\d+\/?$/,pages:[],collectorOnly:true},
  {id:'ynet',name:'ynet',url:'https://www.ynet.co.il/news',host:'ynet.co.il',article:/^\/news\/article\/[a-z0-9]+$/,pages:[],collectorOnly:true},
  {id:'walla',name:'וואלה',url:'https://www.walla.co.il/news',host:'walla.co.il',article:/^\/news\/(?:politics|israel|military|world|opinions)\/\d+$/,pages:['/news/politics'],collectorOnly:true},
- {id:'maariv',name:'מעריב',url:'https://www.maariv.co.il/news',host:'maariv.co.il',article:/^\/news\/(?:politics|israel|military|law|world|opinions)\/article-\d+$/,pages:['/news/politics'],collectorOnly:true}
+ {id:'maariv',name:'מעריב',url:'https://www.maariv.co.il/news',host:'maariv.co.il',article:/^\/news\/(?:politics|israel|military|law|world|opinions)\/article-\d+$/,pages:['/news/politics'],collectorOnly:true},
+ {id:'emess',name:'אמס (קול חי)',url:'https://www.emess.co.il/',host:'emess.co.il',article:/^\/radio\/\d+$/,pages:['/api/audio/LastAryo'],collectorOnly:true}
 ];
 // The Worker's own scan and queue cover only the TV channels; news websites arrive through /collector/ingest.
 const WORKER_SOURCES=SOURCES.filter(s=>!s.collectorOnly);
@@ -81,7 +82,7 @@ export function recordingName(date,files,previous){
 }
 export function cleanSpokenTitle(value){return decode(String(value||'')).replace(/^פורסם\s*ב[־-]?[^—]+—\s*/,'').replace(/\b\d{1,2}[./-]\d{1,2}[./-](?:20)?\d{2}\b/g,'').replace(/[\r\n=]/g,' ').replace(/\s+/g,' ').trim();}
 export function spokenIntro(item){
- const channel={kan:'כאן חדשות',n12:'חדשות שתים עשרה',reshet:'חדשות שלוש עשרה',c14:'ערוץ ארבע עשרה',i24:'איי עשרים וארבע ניוז',kikar:'כיכר השבת',jdn:'ג\'יי די אן',ynet:'וויינט',walla:'וואלה',maariv:'מעריב'}[item.source];
+ const channel={kan:'כאן חדשות',n12:'חדשות שתים עשרה',reshet:'חדשות שלוש עשרה',c14:'ערוץ ארבע עשרה',i24:'איי עשרים וארבע ניוז',kikar:'כיכר השבת',jdn:'ג\'יי די אן',ynet:'וויינט',walla:'וואלה',maariv:'מעריב',emess:'אמס, קול חי'}[item.source];
  const date=typeof item.published_at==='number'?item.published_at:publicationMillis(item.published_at);if(!channel||!Number.isFinite(date))throw Error('intro_metadata_missing');
  const title=cleanSpokenTitle(item.title);
  const day=new Intl.DateTimeFormat('he-IL-u-ca-hebrew',{timeZone:'Asia/Jerusalem',weekday:'long',day:'numeric',month:'long',year:'numeric'}).format(date).replace(/^יום /,'');

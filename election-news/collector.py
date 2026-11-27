@@ -9,7 +9,7 @@ from xml.etree import ElementTree as ET
 
 UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 HOSTS={'mako.co.il':'n12','n12.co.il':'n12','13tv.co.il':'reshet','kan.org.il':'kan','c14.co.il':'c14','i24news.tv':'i24',
-       'kikar.co.il':'kikar','jdn.co.il':'jdn','ynet.co.il':'ynet','walla.co.il':'walla','maariv.co.il':'maariv'}
+       'kikar.co.il':'kikar','jdn.co.il':'jdn','ynet.co.il':'ynet','walla.co.il':'walla','maariv.co.il':'maariv','emess.co.il':'emess'}
 # News websites: only their news sections are read (no culture, sport, music or lifestyle sections).
 # The Worker's SOURCES list carries the same article patterns; keep both in step.
 NEWS_SITES={
@@ -22,10 +22,14 @@ NEWS_SITES={
              'article':r'/news/(?:politics|israel|military|world|opinions)/\d+'},
     'maariv':{'domain':'maariv.co.il','pages':['https://www.maariv.co.il/news','https://www.maariv.co.il/news/politics'],
               'article':r'/news/(?:politics|israel|military|law|world|opinions)/article-\d+'},
+    # Emess (Kol Chai group radio): the site's own public list of recent news clips ("קצרים").
+    'emess':{'domain':'emess.co.il','pages':['https://www.emess.co.il/api/audio/LastAryo?post_type=post&per_page=60&page=1'],
+             'article':r'/radio/\d+'},
 }
+EMESS_ITEMS={}
 MAX_SITE_CLIPS=3
 SITE_LINK_LIMIT=25
-SITE_TITLE_SUFFIX=re.compile(r'\s*[|\-–]\s*(?:חדשות מעריב|מעריב|ynet|וואלה|כיכר השבת|JDN)\s*$',re.I)
+SITE_TITLE_SUFFIX=re.compile(r'\s*[|\-–]\s*(?:חדשות מעריב|מעריב|ynet|וואלה|כיכר השבת|JDN|האזינו)\s*$',re.I)
 PUBLIC_CACHE={}
 ENDPOINT=None
 RESHET_ITEMS={}
@@ -146,7 +150,7 @@ def appropriate(title):
 
 # Outcomes that say nothing about a source's health. A clip with no sound track (silent
 # field footage on the news websites) is one of them.
-IGNORED_OUTCOMES={'stale_or_missing_publication_date','not_election_article','not_public_or_old','content_not_allowed','media_no_audio','outside_news_section'}
+IGNORED_OUTCOMES={'stale_or_missing_publication_date','not_election_article','not_public_or_old','content_not_allowed','media_no_audio','outside_news_section','publisher_item_not_in_feed'}
 def collection_failed(count,reports):
     return count==0 and any(x.get('status')=='blocked' and x.get('error') not in IGNORED_OUTCOMES for x in reports)
 
@@ -328,12 +332,29 @@ def official_youtube(channel):
         YOUTUBE_ITEMS[url]=title;PUBLICATION_DATES[url]=entry.findtext('atom:published',namespaces=ns);results[url]=title
     return results
 
+def emess_clips(items,add):
+    """Recent news clips from Emess's public list; each names its own recorded audio files."""
+    found=0
+    for item in items if isinstance(items,list) else []:
+        if found>=SITE_LINK_LIMIT:break
+        if not isinstance(item,dict) or item.get('post_type')!='post' or not re.fullmatch(r'\d{1,12}',str(item.get('id',''))):continue
+        title=SITE_TITLE_SUFFIX.sub('',clean(str(item.get('title') or '')))
+        if not collectible(title) or not appropriate(title) or not recent(item.get('date_iso')):continue
+        audio=[x.get('audio_file') for x in item.get('audios_in_content') or [] if isinstance(x,dict)]
+        audio=[x for x in audio if isinstance(x,str) and x.startswith('https://www.emess.co.il/wp-content/uploads/') and re.search(r'\.(?:mp3|m4a)$',x,re.I)]
+        if not audio:continue
+        url='https://www.emess.co.il/radio/'+str(item['id'])
+        EMESS_ITEMS[url]={'title':title,'date':item['date_iso'],'audio':list(dict.fromkeys(audio))[:MAX_SITE_CLIPS]}
+        if add(url,title):found+=1
+    return found
+
 def discover_sites(kinds,add):
     for kind in kinds:
         if kind not in NEWS_SITES:continue
         found=0
         for url in NEWS_SITES[kind]['pages']:
             try:
+                if kind=='emess':found+=emess_clips(get_json(url),add);continue
                 parser=Links(url);parser.feed(fetch(url).decode('utf-8','replace'))
                 for link,title in parser.links:
                     if found>=SITE_LINK_LIMIT:break
@@ -469,6 +490,11 @@ def site_media(kind,page,objects):
 
 def article(url):
     kind=source(url)
+    if kind=='emess':
+        item=EMESS_ITEMS.get(canonical(url))
+        if not item:raise ValueError('publisher_item_not_in_feed')
+        remember_date(url,item['date'])
+        return item['title'],item['audio']
     if kind in NEWS_SITES:
         if not site_article(url):raise ValueError('outside_news_section')
         page,title,date,objects,_=article_page(url,kind)
