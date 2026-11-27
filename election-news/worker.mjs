@@ -61,8 +61,17 @@ const SOURCES = [
  {id:'n12',name:'חדשות 12',url:'https://mobile.mako.co.il/news-israel-elections',host:'mako.co.il',article:/Article-[a-f0-9]+\.htm/i},
  {id:'reshet',name:'חדשות 13',url:'https://13tv.co.il/tags/survey/',host:'13tv.co.il',article:/\/news\/.+\d{5,}/},
  {id:'c14',name:'ערוץ 14',url:'https://www.c14.co.il/',host:'c14.co.il',article:/\/article\/\d+/},
- {id:'i24',name:'i24NEWS',url:'https://www.i24news.tv/he/news/israel-elections-2026',host:'i24news.tv',article:/\/he\/news\/.+artc-/}
+ {id:'i24',name:'i24NEWS',url:'https://www.i24news.tv/he/news/israel-elections-2026',host:'i24news.tv',article:/\/he\/news\/.+artc-/},
+ // News websites, read only by the GitHub collector (collector.py NEWS_SITES carries the same patterns).
+ {id:'kikar',name:'כיכר השבת',url:'https://www.kikar.co.il/',host:'kikar.co.il',article:/^\/(?:(?:israel-news|world-news|haredim-news|political-news|friday-night-studio|law-and-order)\/[a-z0-9-]+|videos\/ayom-bakikar\/[a-z0-9-]+)$/,pages:['/political-news'],collectorOnly:true},
+ {id:'jdn',name:'JDN',url:'https://www.jdn.co.il/',host:'jdn.co.il',article:/^\/(?:news|flashes|municipal|economy|j_world)\/\d+\/?$/,pages:[],collectorOnly:true},
+ {id:'ynet',name:'ynet',url:'https://www.ynet.co.il/news',host:'ynet.co.il',article:/^\/news\/article\/[a-z0-9]+$/,pages:[],collectorOnly:true},
+ {id:'walla',name:'וואלה',url:'https://www.walla.co.il/news',host:'walla.co.il',article:/^\/news\/(?:politics|israel|military|world|opinions)\/\d+$/,pages:['/news/politics'],collectorOnly:true},
+ {id:'maariv',name:'מעריב',url:'https://www.maariv.co.il/news',host:'maariv.co.il',article:/^\/news\/(?:politics|israel|military|law|world|opinions)\/article-\d+$/,pages:['/news/politics'],collectorOnly:true},
+ {id:'emess',name:'אמס (קול חי)',url:'https://www.emess.co.il/',host:'emess.co.il',article:/^\/radio\/\d+$/,pages:['/api/audio/LastAryo'],collectorOnly:true}
 ];
+// The Worker's own scan and queue cover only the TV channels; news websites arrive through /collector/ingest.
+const WORKER_SOURCES=SOURCES.filter(s=>!s.collectorOnly);
 export const relevant = text => isAppropriate(text) && /סקר|מנדטים|בחירות|אחוז החסימה|קמפיין|פריימריז/.test(text) && /מנדטים|בחירות|כנסת|אחוז החסימה|פריימריז|נתניהו|בנט|איזנקוט|לפיד|ליכוד|מפלג/.test(text) && !/בחירות (בארה[״"]ב|בארצות הברית|בצרפת|בבריטניה)/.test(text);
 export function freshPublication(date,now=Date.now()){const value=publicationMillis(date);return Number.isFinite(value)&&value<=now+600000&&now-value<=7*86400000;}
 export function recordingName(date,files,previous){
@@ -73,7 +82,7 @@ export function recordingName(date,files,previous){
 }
 export function cleanSpokenTitle(value){return decode(String(value||'')).replace(/^פורסם\s*ב[־-]?[^—]+—\s*/,'').replace(/\b\d{1,2}[./-]\d{1,2}[./-](?:20)?\d{2}\b/g,'').replace(/[\r\n=]/g,' ').replace(/\s+/g,' ').trim();}
 export function spokenIntro(item){
- const channel={kan:'כאן חדשות',n12:'חדשות שתים עשרה',reshet:'חדשות שלוש עשרה',c14:'ערוץ ארבע עשרה',i24:'איי עשרים וארבע ניוז'}[item.source];
+ const channel={kan:'כאן חדשות',n12:'חדשות שתים עשרה',reshet:'חדשות שלוש עשרה',c14:'ערוץ ארבע עשרה',i24:'איי עשרים וארבע ניוז',kikar:'כיכר השבת',jdn:'ג\'יי די אן',ynet:'וויינט',walla:'וואלה',maariv:'מעריב',emess:'אמס, קול חי'}[item.source];
  const date=typeof item.published_at==='number'?item.published_at:publicationMillis(item.published_at);if(!channel||!Number.isFinite(date))throw Error('intro_metadata_missing');
  const title=cleanSpokenTitle(item.title);
  const day=new Intl.DateTimeFormat('he-IL-u-ca-hebrew',{timeZone:'Asia/Jerusalem',weekday:'long',day:'numeric',month:'long',year:'numeric'}).format(date).replace(/^יום /,'');
@@ -284,9 +293,9 @@ export async function run(env,sourceId){
   try{await archiveExpired(env);}catch(e){await env.DB.prepare("INSERT INTO sources(id,last_ok,error) VALUES('archive',NULL,?) ON CONFLICT(id) DO UPDATE SET error=excluded.error").bind(e.message).run();}
   const stats=[];
   // Rotate through channels, staying below platform subrequest limits.
-  const index=Math.floor(Date.now()/600000)%SOURCES.length;const source=SOURCES.find(s=>s.id===sourceId)||SOURCES[index];
+  const index=Math.floor(Date.now()/600000)%WORKER_SOURCES.length;const source=WORKER_SOURCES.find(s=>s.id===sourceId)||WORKER_SOURCES[index];
   try{stats.push({source:source.id,found:await scanSource(env,source)});}catch(e){await env.DB.prepare('INSERT INTO sources(id,last_ok,error) VALUES(?,NULL,?) ON CONFLICT(id) DO UPDATE SET error=excluded.error').bind(source.id,e.message).run();stats.push({source:source.id,error:e.message});}
-  const items=await env.DB.prepare("SELECT * FROM (SELECT i.*,ROW_NUMBER() OVER(PARTITION BY source ORDER BY created_at DESC) source_rank,COALESCE((SELECT MAX(d.uploaded_at) FROM items d WHERE d.source=i.source),0) source_last_upload FROM items i WHERE status='queued') WHERE source_rank<=2 ORDER BY source_rank,source_last_upload,created_at DESC LIMIT 2").all();for(const item of items.results)await processItem(env,item);
+  const items=await env.DB.prepare("SELECT * FROM (SELECT i.*,ROW_NUMBER() OVER(PARTITION BY source ORDER BY created_at DESC) source_rank,COALESCE((SELECT MAX(d.uploaded_at) FROM items d WHERE d.source=i.source),0) source_last_upload FROM items i WHERE status='queued' AND source IN ("+WORKER_SOURCES.map(()=>'?').join(',')+")) WHERE source_rank<=2 ORDER BY source_rank,source_last_upload,created_at DESC LIMIT 2").bind(...WORKER_SOURCES.map(s=>s.id)).all();for(const item of items.results)await processItem(env,item);
   return {stats,processed:items.results.length};
  }finally{await env.DB.prepare('UPDATE locks SET until=0 WHERE id=1 AND until=?').bind(now+600000).run();}
 }
@@ -300,7 +309,7 @@ async function collectorRoute(request,env,path){
  if(path==='/collector/source'&&request.method==='GET'){
   let target;try{target=new URL(new URL(request.url).searchParams.get('url'));}catch{return Response.json({error:'invalid_source'},{status:400});}
   const source=SOURCES.find(s=>target.hostname===s.host||target.hostname.endsWith('.'+s.host));
-  const allowed=source&&(source.article.test(target.pathname)||['/','/news','/news/','/news-israel-elections','/content/kan-news/','/content/kan-news/politic/','/tags/survey/','/news/politics/politics/'].includes(target.pathname)||(source.id==='reshet'&&/^\/qdata\/(tags\/survey|news|news\/politics\/politics|item\/news\/[^?#]+)\//.test(target.pathname))||(source.id==='n12'&&target.pathname==='/AjaxPage'&&target.searchParams.get('jspName')==='playlist12.jsp')||(source.id==='i24'&&target.hostname==='api.i24news.tv'&&/^\/v2\/he\/contents(?:\/artc-[a-f0-9]+)?$/.test(target.pathname)));
+  const allowed=source&&(source.article.test(target.pathname)||['/','/news','/news/','/news-israel-elections','/content/kan-news/','/content/kan-news/politic/','/tags/survey/','/news/politics/politics/'].includes(target.pathname)||(source.id==='reshet'&&/^\/qdata\/(tags\/survey|news|news\/politics\/politics|item\/news\/[^?#]+)\//.test(target.pathname))||(source.id==='n12'&&target.pathname==='/AjaxPage'&&target.searchParams.get('jspName')==='playlist12.jsp')||(source.id==='i24'&&target.hostname==='api.i24news.tv'&&/^\/v2\/he\/contents(?:\/artc-[a-f0-9]+)?$/.test(target.pathname))||(source.pages||[]).includes(target.pathname)||(source.id==='walla'&&target.hostname==='dal.walla.co.il'&&/^\/media\/\d{1,12}$/.test(target.pathname)));
   if(target.protocol!=='https:'||target.username||target.password||!allowed)return Response.json({error:'unsupported_source'},{status:400});
   const headers={};
   if(source.id==='n12'&&target.pathname==='/AjaxPage'){
@@ -316,7 +325,7 @@ async function collectorRoute(request,env,path){
   const todo=await env.DB.prepare("SELECT url FROM items WHERE status IN ('queued','blocked','no_media') ORDER BY CASE status WHEN 'queued' THEN 0 ELSE 1 END,id DESC LIMIT 100").all();
   const feed=await env.DB.prepare('SELECT url,title,video_id,published_at FROM source_feed ORDER BY published_at DESC LIMIT 150').all();
   const reshet_items=Object.fromEntries(feed.results.map(x=>[x.url,{title:x.title,secondaryTitle:'בחירות',publishDate:x.published_at,video:{kalturaId:x.video_id}}]));
-  return Response.json({uploaded:uploaded.results.map(x=>x.url),seen:seen.results.map(x=>x.url),todo:todo.results.map(x=>x.url),reshet_items});
+  return Response.json({uploaded:uploaded.results.map(x=>x.url),seen:seen.results.map(x=>x.url),todo:todo.results.map(x=>x.url),reshet_items,sources:SOURCES.map(s=>s.id)});
  }
  if(path==='/collector/report'&&request.method==='POST'){
   const b=await request.json();if(!Array.isArray(b.items)||b.items.length>100)return Response.json({error:'invalid_report'},{status:400});
@@ -371,7 +380,7 @@ const originalNewsWorker = {
   if(u.pathname==='/sync-intros'&&request.method==='POST')return Response.json(await syncIntros(env));
   if(u.pathname==='/run'&&request.method==='POST')return Response.json(await run(env,u.searchParams.get('source')));
   if(u.pathname==='/enqueue'&&request.method==='POST'){
-   const b=await request.json();const source=SOURCES.find(s=>{try{const u=safeURL(b.url);return(u.hostname===s.host||u.hostname.endsWith('.'+s.host))&&s.article.test(u.pathname);}catch{return false;}});if(!source)return Response.json({error:'unsupported_source'},{status:400});
+   const b=await request.json();const source=WORKER_SOURCES.find(s=>{try{const u=safeURL(b.url);return(u.hostname===s.host||u.hostname.endsWith('.'+s.host))&&s.article.test(u.pathname);}catch{return false;}});if(!source)return Response.json({error:'unsupported_source'},{status:400});
    await env.DB.prepare("INSERT OR IGNORE INTO items(url,source,title,status,created_at) VALUES(?,?,?,'queued',?)").bind(b.url,source.id,'בחירות',Date.now()).run();return Response.json({ok:true});
   }
   if(u.pathname==='/diagnose'){

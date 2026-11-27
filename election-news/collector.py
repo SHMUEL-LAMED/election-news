@@ -8,7 +8,28 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-HOSTS={'mako.co.il':'n12','n12.co.il':'n12','13tv.co.il':'reshet','kan.org.il':'kan','c14.co.il':'c14','i24news.tv':'i24'}
+HOSTS={'mako.co.il':'n12','n12.co.il':'n12','13tv.co.il':'reshet','kan.org.il':'kan','c14.co.il':'c14','i24news.tv':'i24',
+       'kikar.co.il':'kikar','jdn.co.il':'jdn','ynet.co.il':'ynet','walla.co.il':'walla','maariv.co.il':'maariv','emess.co.il':'emess'}
+# News websites: only their news sections are read (no culture, sport, music or lifestyle sections).
+# The Worker's SOURCES list carries the same article patterns; keep both in step.
+NEWS_SITES={
+    'kikar':{'domain':'kikar.co.il','pages':['https://www.kikar.co.il/','https://www.kikar.co.il/political-news'],
+             'article':r'/(?:(?:israel-news|world-news|haredim-news|political-news|friday-night-studio|law-and-order)/[a-z0-9-]+|videos/ayom-bakikar/[a-z0-9-]+)'},
+    'jdn':{'domain':'jdn.co.il','pages':['https://www.jdn.co.il/','https://www.jdn.co.il/news/'],
+           'article':r'/(?:news|flashes|municipal|economy|j_world)/\d+/?'},
+    'ynet':{'domain':'ynet.co.il','pages':['https://www.ynet.co.il/news'],'article':r'/news/article/[a-z0-9]+'},
+    'walla':{'domain':'walla.co.il','pages':['https://www.walla.co.il/news','https://www.walla.co.il/news/politics'],
+             'article':r'/news/(?:politics|israel|military|world|opinions)/\d+'},
+    'maariv':{'domain':'maariv.co.il','pages':['https://www.maariv.co.il/news','https://www.maariv.co.il/news/politics'],
+              'article':r'/news/(?:politics|israel|military|law|world|opinions)/article-\d+'},
+    # Emess (Kol Chai group radio): the site's own public list of recent news clips ("קצרים").
+    'emess':{'domain':'emess.co.il','pages':['https://www.emess.co.il/api/audio/LastAryo?post_type=post&per_page=60&page=1'],
+             'article':r'/radio/\d+'},
+}
+EMESS_ITEMS={}
+MAX_SITE_CLIPS=3
+SITE_LINK_LIMIT=25
+SITE_TITLE_SUFFIX=re.compile(r'\s*[|\-–]\s*(?:חדשות מעריב|מעריב|ynet|וואלה|כיכר השבת|JDN|האזינו)\s*$',re.I)
 PUBLIC_CACHE={}
 ENDPOINT=None
 RESHET_ITEMS={}
@@ -86,6 +107,7 @@ def error_code(error):
             ('protocol not on whitelist','media_protocol_rejected'),
             ('invalid data found','media_invalid_data'),
             ('does not contain any stream','media_no_audio'),
+            ('matches no streams','media_no_audio'),
         ]:
             if marker in detail:return code
         return 'media_process_failed' 
@@ -108,7 +130,14 @@ def canonical(url):
         return 'https://www.youtube.com/watch?'+urllib.parse.urlencode({'v':q['v'][0],'channel_id':q['channel_id'][0]})
     if source(url)=='n12': host='www.mako.co.il'
     if source(url)=='c14': host='www.c14.co.il'
+    if source(url) in NEWS_SITES: host='www.'+NEWS_SITES[source(url)]['domain']
     return urllib.parse.urlunsplit(('https',host,u.path,'',''))
+def site_article(url):
+    """The news-site source of an article link in an allowed news section, else None."""
+    kind=source(url)
+    if kind not in NEWS_SITES:return None
+    u=urllib.parse.urlsplit(url)
+    return kind if u.scheme=='https' and re.fullmatch(NEWS_SITES[kind]['article'],u.path) else None
 def relevant(title):
     return bool(re.search('סקר|מנדטים|בחירות|אחוז החסימה|קמפיין|פריימריז',title)) and not re.search(r'בחירות (בארה[״"]ב|בארצות הברית|בצרפת|בבריטניה|לרשות הפלסטינית)',title)
 def collectible(title):
@@ -119,9 +148,11 @@ INAPPROPRIATE=re.compile(r'(?<![\u05D0-\u05EA])[ובהלמשכ]{0,2}(?:(?:מין
 def appropriate(title):
     return not INAPPROPRIATE.search(str(title or ''))
 
+# Outcomes that say nothing about a source's health. A clip with no sound track (silent
+# field footage on the news websites) is one of them.
+IGNORED_OUTCOMES={'stale_or_missing_publication_date','not_election_article','not_public_or_old','content_not_allowed','media_no_audio','outside_news_section','publisher_item_not_in_feed'}
 def collection_failed(count,reports):
-    ignored={'stale_or_missing_publication_date','not_election_article','not_public_or_old','content_not_allowed'}
-    return count==0 and any(x.get('status')=='blocked' and x.get('error') not in ignored for x in reports)
+    return count==0 and any(x.get('status')=='blocked' and x.get('error') not in IGNORED_OUTCOMES for x in reports)
 
 def fair_candidates(candidates):
     groups={}
@@ -166,6 +197,10 @@ def ld(page):
         try:yield from walk(json.loads(raw))
         except (ValueError,TypeError):pass
 
+def ld_types(obj):
+    value=obj.get('@type')
+    return {x for x in ([value] if isinstance(value,str) else value if isinstance(value,list) else []) if isinstance(x,str)}
+
 def next_data(page):
     match=re.search(r'<script\b[^>]*id=["\']__NEXT_DATA__["\'][^>]*>([\s\S]*?)</script>',page,re.I)
     return json.loads(match[1]) if match else {}
@@ -178,8 +213,12 @@ def article_metadata(page,kind):
     schema=page_data.get('seo',{}).get('schema',{})
     if isinstance(schema,dict):objects.extend(walk(schema))
     articles=[x for x in objects if any(t in ['NewsArticle','OpinionNewsArticle','Article'] for t in ([x.get('@type')] if isinstance(x.get('@type'),str) else x.get('@type',[])))]
+    if not articles and kind in NEWS_SITES:
+        # A news site's video page describes itself only as the clip it carries.
+        articles=[{'headline':x.get('name'),'datePublished':x.get('uploadDate')} for x in objects if 'VideoObject' in ld_types(x)][:1]
     news=next((x for x in articles if x.get('datePublished')),next(iter(articles),{}))
     title=clean(news.get('headline') or page_data.get('header',{}).get('title',{}).get('text') or next(iter(re.findall(r'<h1\b[^>]*>([\s\S]*?)</h1>',page,re.I)),''))
+    if kind in NEWS_SITES:title=SITE_TITLE_SUFFIX.sub('',title)
     date=news.get('datePublished')
     if not date and kind=='n12':
         date=page_data.get('header',{}).get('publishDate',{}).get('datetime') or page_data.get('seo',{}).get('publishedTime')
@@ -258,7 +297,10 @@ def mako_media(video):
 class Links(HTMLParser):
     def __init__(self,base):super().__init__();self.base=base;self.current=None;self.links=[]
     def handle_starttag(self,tag,attrs):
-        if tag=='a':self.current=[urllib.parse.urljoin(self.base,dict(attrs).get('href','')),dict(attrs).get('title','')]
+        if tag=='a':
+            # One malformed href (e.g. "http://[placeholder]") must not discard the whole page.
+            try:self.current=[urllib.parse.urljoin(self.base,dict(attrs).get('href') or ''),dict(attrs).get('title') or '']
+            except ValueError:self.current=None
     def handle_data(self,data):
         if self.current:self.current[1]+=data
     def handle_endtag(self,tag):
@@ -290,12 +332,45 @@ def official_youtube(channel):
         YOUTUBE_ITEMS[url]=title;PUBLICATION_DATES[url]=entry.findtext('atom:published',namespaces=ns);results[url]=title
     return results
 
-def discover():
+def emess_clips(items,add):
+    """Recent news clips from Emess's public list; each names its own recorded audio files."""
+    found=0
+    for item in items if isinstance(items,list) else []:
+        if found>=SITE_LINK_LIMIT:break
+        if not isinstance(item,dict) or item.get('post_type')!='post' or not re.fullmatch(r'\d{1,12}',str(item.get('id',''))):continue
+        title=SITE_TITLE_SUFFIX.sub('',clean(str(item.get('title') or '')))
+        if not collectible(title) or not appropriate(title) or not recent(item.get('date_iso')):continue
+        audio=[x.get('audio_file') for x in item.get('audios_in_content') or [] if isinstance(x,dict)]
+        audio=[x for x in audio if isinstance(x,str) and x.startswith('https://www.emess.co.il/wp-content/uploads/') and re.search(r'\.(?:mp3|m4a)$',x,re.I)]
+        if not audio:continue
+        url='https://www.emess.co.il/radio/'+str(item['id'])
+        EMESS_ITEMS[url]={'title':title,'date':item['date_iso'],'audio':list(dict.fromkeys(audio))[:MAX_SITE_CLIPS]}
+        if add(url,title):found+=1
+    return found
+
+def discover_sites(kinds,add):
+    for kind in kinds:
+        if kind not in NEWS_SITES:continue
+        found=0
+        for url in NEWS_SITES[kind]['pages']:
+            try:
+                if kind=='emess':found+=emess_clips(get_json(url),add);continue
+                parser=Links(url);parser.feed(fetch(url).decode('utf-8','replace'))
+                for link,title in parser.links:
+                    if found>=SITE_LINK_LIMIT:break
+                    if site_article(link)==kind and appropriate(title) and add(link,title):found+=1
+            except Exception as e:print('source_failed',kind,error_code(e),flush=True)
+        print('site_links',kind,found,flush=True)
+
+def discover(news_sites=()):
     candidates={}
     def add(url,title):
         if source(url) and collectible(clean(title)):
-            try:candidates[canonical(url)]=clean(title)
+            try:
+                key=canonical(url);new=key not in candidates;candidates[key]=clean(title);return new
             except ValueError:pass
+        return False
+    discover_sites(news_sites,add)
     for url in ['https://mobile.mako.co.il/news','https://mobile.mako.co.il/news-israel-elections','https://www.kan.org.il/content/kan-news/','https://www.c14.co.il/']:
         try:
             page=fetch(url).decode()
@@ -370,8 +445,62 @@ def immergo(embed):
     files=sorted([f for f in v.get('content',[]) if f.get('type')=='video' and f.get('format')=='mp4'],key=lambda f:int(f.get('resolution','99999x0').split('x')[0]))
     return [files[0]['downloadUrl']] if files else []
 
+def maariv_media(embed):
+    """Maariv's own player: the article names a media id, the public media API names its stream."""
+    u=urllib.parse.urlsplit(html.unescape(str(embed or '')))
+    if u.scheme!='https' or u.hostname!='player.maariv.co.il':return []
+    media_id=urllib.parse.parse_qs(u.query).get('media',[''])[0]
+    if not re.fullmatch(r'\d{1,12}',media_id):return []
+    data=get_json('https://dal.walla.co.il/media/'+media_id+'?origin=player.maariv.co.il').get('data') or {}
+    if not appropriate(data.get('title')):return []
+    video=data.get('video') or {}
+    streams=[video.get('url')]+[x.get('stream_url') for x in video.get('stream_urls') or [] if isinstance(x,dict)]
+    url=next((x for x in streams if isinstance(x,str) and x.startswith('https://')),None)
+    return [url] if url else []
+
+def archive_footage(url,now=None):
+    """ynet files sit in a month folder (/MMYY/); its JSON-LD repeats the article date, so the folder tells old footage."""
+    match=re.match(r'https://vod-[a-z]+\.ynethd\.com/(\d\d)(\d\d)/',url)
+    if not match or not 1<=int(match[1])<=12:return False
+    now=now or dt.datetime.now(dt.timezone.utc)
+    return (now.year*12+now.month)-((2000+int(match[2]))*12+int(match[1]))>1
+
+def site_media(kind,page,objects):
+    """The article's own clips: editorial JSON-LD media, never page-wide players, podcasts or read-aloud audio."""
+    media=[]
+    for obj in objects:
+        if not ld_types(obj)&{'VideoObject','AudioObject'}:continue
+        if not appropriate(obj.get('name')) or not appropriate(obj.get('description')):continue
+        uploaded=obj.get('uploadDate')
+        # Old file footage (e.g. a clip from a previous year) is not the news being reported.
+        if uploaded and not recent(uploaded):continue
+        url=obj.get('contentUrl')
+        if isinstance(url,str) and url.startswith('https://'):
+            if not archive_footage(url):media.append(url)
+        elif kind=='maariv':
+            try:media.extend(maariv_media(obj.get('embedUrl')))
+            except Exception as error:print('clip_failed','maariv',error_code(error),flush=True)
+    if not media and kind=='jdn':
+        # JDN publishes its uploads only as a plain video element; one file per element.
+        for block in re.findall(r'<video\b[\s\S]*?</video>',page,re.I):
+            sources=[html.unescape(x) for x in re.findall(r'\bsrc=["\']([^"\']+)',block)]
+            files=[x for x in sources if x.startswith('https://') and re.search(r'\.(?:mp4|m3u8|mp3)(?:\?|$)',x,re.I)]
+            if files:media.append(next((x for x in files if re.search(r'\.mp4(?:\?|$)',x,re.I)),files[0]))
+    return list(dict.fromkeys(media))[:MAX_SITE_CLIPS]
+
 def article(url):
     kind=source(url)
+    if kind=='emess':
+        item=EMESS_ITEMS.get(canonical(url))
+        if not item:raise ValueError('publisher_item_not_in_feed')
+        remember_date(url,item['date'])
+        return item['title'],item['audio']
+    if kind in NEWS_SITES:
+        if not site_article(url):raise ValueError('outside_news_section')
+        page,title,date,objects,_=article_page(url,kind)
+        remember_date(url,date)
+        if not collectible(title):raise ValueError('missing_article_title')
+        return title,site_media(kind,page,objects)
     if urllib.parse.urlsplit(url).hostname=='www.youtube.com':
         if not kind:raise ValueError('untrusted_publisher')
         title=YOUTUBE_ITEMS.get(canonical(url))
@@ -490,7 +619,10 @@ def worker(endpoint,path,body=None,headers=None):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--endpoint',required=True);parser.add_argument('--max-files',type=int,default=16);parser.add_argument('--deadline-seconds',type=int,default=540);parser.add_argument('--dry-run',action='store_true');args=parser.parse_args()
     global ENDPOINT
-    endpoint=args.endpoint.rstrip('/');ENDPOINT=endpoint;start=time.monotonic();state=worker(endpoint,'/collector/state');uploaded=set(state['uploaded']);seen=set(state['seen']);RESHET_ITEMS.update(state.get('reshet_items',{}));candidates=discover();candidates={**{url:item['title'] for url,item in state.get('reshet_items',{}).items() if recent(item.get('publishDate'))},**candidates}
+    endpoint=args.endpoint.rstrip('/');ENDPOINT=endpoint;start=time.monotonic();state=worker(endpoint,'/collector/state');uploaded=set(state['uploaded']);seen=set(state['seen']);RESHET_ITEMS.update(state.get('reshet_items',{}))
+    # Read a news site only once the Worker accepts its uploads (an older Worker does not list sources).
+    accepted=set(state.get('sources') or [])
+    candidates=discover(news_sites=[x for x in NEWS_SITES if x in accepted]);candidates={**{url:item['title'] for url,item in state.get('reshet_items',{}).items() if recent(item.get('publishDate'))},**candidates}
     for url in state['todo']:
         try:candidates.setdefault(canonical(url),'')
         except ValueError:pass
@@ -528,7 +660,8 @@ def main():
                         reports.append({'url':key,'status':'blocked','error':code})
                         print('clip_failed',source(url),code,canonical(url),index,flush=True)
             except Exception as e:
-                failures[source(url)]=failures.get(source(url),0)+1
+                # Older items in a news-site listing are expected; they must not stop the site's fresh items.
+                if error_code(e) not in IGNORED_OUTCOMES:failures[source(url)]=failures.get(source(url),0)+1
                 reports.append({'url':url,'status':'blocked','error':error_code(e)});print('article_failed',source(url),error_code(e),canonical(url),flush=True)
     if reports and not args.dry_run:worker(endpoint,'/collector/report',json.dumps({'items':reports[:100]}).encode(),{'Content-Type':'application/json'})
     print('complete',count,'uploads',len(reports),'reports',flush=True)
