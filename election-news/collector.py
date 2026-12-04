@@ -125,6 +125,9 @@ def error_code(error):
             ('does not contain any stream','media_no_audio'),
         ]:
             if marker in detail:return code
+        # Unknown failure: log the last stderr line with URLs and query strings removed, for diagnosis.
+        last=[x for x in detail.splitlines() if x.strip()][-1:] or ['']
+        print('media_process_detail',re.sub(r'https?://\S+|\?\S*','<url>',last[0])[:200],flush=True)
         return 'media_process_failed' 
     if isinstance(error,ValueError):return str(error)[:100]
     return type(error).__name__
