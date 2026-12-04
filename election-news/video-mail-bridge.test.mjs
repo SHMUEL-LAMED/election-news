@@ -181,3 +181,10 @@ test('archive names preserve Hebrew article titles and remove unsafe filename ch
  assert.equal(archiveFilename('כותרת מקורית: כתבה/חדשה', 'abcdef123456', 2),'כותרת מקורית כתבה חדשה — abcdef12-2.mp4');
  const s=setup();assert.throws(()=>validateVideoManifest({items:[s.item],parts:2,partTitles:['one']}));
 });
+
+test('manifest carries a channel folder per part and rejects unsafe names',async()=>{
+ const {validateVideoManifest}=await import('./video-mail-bridge.mjs');
+ const items=[{id:'https://www.kan.org.il/content/kan-news/politic/1/',title:'סקר',publishedAt:new Date().toISOString()}];
+ assert.deepEqual(validateVideoManifest({items,parts:1,partChannels:['כאן 11']}).partChannels,['כאן 11']);
+ assert.throws(()=>validateVideoManifest({items,parts:1,partChannels:["a'b"]}),/invalid_part_channels/);
+});

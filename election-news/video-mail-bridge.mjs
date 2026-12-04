@@ -30,7 +30,8 @@ export function validateVideoManifest(value, now=Date.now()) {
   if(ids.has(item.id))throw Error('duplicate_item');ids.add(item.id);
  }
  if(value.partTitles!==undefined&&(!Array.isArray(value.partTitles)||value.partTitles.length!==value.parts||value.partTitles.some(x=>typeof x!=='string'||!x.trim()||x.length>700)))throw Error('invalid_part_titles');
- return {...(value.partTitles?{partTitles:value.partTitles}:{}),items:value.items.map(x=>({id:x.id,title:x.title,publishedAt:x.publishedAt})),parts:value.parts};
+ if(value.partChannels!==undefined&&(!Array.isArray(value.partChannels)||value.partChannels.length!==value.parts||value.partChannels.some(x=>typeof x!=='string'||!/^[\p{L}\p{N} ]{1,40}$/u.test(x))))throw Error('invalid_part_channels');
+ return {...(value.partTitles?{partTitles:value.partTitles}:{}),...(value.partChannels?{partChannels:value.partChannels}:{}),items:value.items.map(x=>({id:x.id,title:x.title,publishedAt:x.publishedAt})),parts:value.parts};
 }
 
 export function parseWomenFrameResult(value,count){
@@ -288,7 +289,7 @@ export function createVideoMailBridge({verify, google, storeVideo, loadVideo, re
      const title=pending.partTitles?.[part-1]||(pending.items.length===1?pending.items[0].title:'כתבות חדשות — חלק '+part);
      const name=archiveFilename(title,pending.id,part);
      const day=new Date(pending.createdAt).toLocaleDateString('en-CA',{timeZone:'Asia/Jerusalem'});
-     const saved=await storeVideo(env,{name,bytes:video,day});
+     const saved=await storeVideo(env,{name,bytes:video,day,channel:pending.partChannels?.[part-1]});
      if(!saved?.id||!saved.webViewLink)throw Error('drive_upload_not_confirmed');
      const link=new URL(saved.webViewLink);
      if(link.protocol!=='https:'||link.hostname!=='drive.google.com')throw Error('invalid_drive_link');

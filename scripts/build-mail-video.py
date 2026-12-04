@@ -59,7 +59,7 @@ const newsVideoMail=newsVideoBridgeFactory({
  },
  verify:(token,env,audience)=>newsVideoAuth(token,{COLLECTOR_REPO:'SHMUEL-LAMED/election-news',COLLECTOR_REPO_ID:'1457981746'},audience),
  google:(env,url,options)=>gapi(env,url,options),
- storeVideo:async(env,{name,bytes,day})=>{
+ storeVideo:async(env,{name,bytes,day,channel})=>{
   if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(day))throw Error('invalid_video_day');
   const root=await driveFolder(env,'כתבות וידאו — מסונן');
   const query="name='"+day+"' and '"+root+"' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false";
@@ -67,6 +67,16 @@ const newsVideoMail=newsVideoBridgeFactory({
   let folder=found.files?.[0]?.id;
   if(!folder)folder=(await gapi(env,'https://www.googleapis.com/drive/v3/files',{body:{name:day,mimeType:'application/vnd.google-apps.folder',parents:[root]}})).id;
   if(!folder)throw Error('daily_folder_not_confirmed');
+  // Inside each day, articles are grouped into one subfolder per channel.
+  if(channel!==undefined){
+   if(typeof channel!=='string'||!/^[\\p{L}\\p{N} ]{1,40}$/u.test(channel))throw Error('invalid_video_channel');
+   const channelQuery="name='"+channel+"' and '"+folder+"' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false";
+   const channelFound=await gapi(env,'https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(channelQuery)+'&fields=files(id)');
+   let channelFolder=channelFound.files?.[0]?.id;
+   if(!channelFolder)channelFolder=(await gapi(env,'https://www.googleapis.com/drive/v3/files',{body:{name:channel,mimeType:'application/vnd.google-apps.folder',parents:[folder]}})).id;
+   if(!channelFolder)throw Error('channel_folder_not_confirmed');
+   folder=channelFolder;
+  }
   // A title with an apostrophe (common in Hebrew transliteration) otherwise ends the quoted value and Drive answers 400.
   const quoted=name.replace(/\\\\/g,'\\\\\\\\').replace(/'/g,"\\\\'");
   const existingQuery="name='"+quoted+"' and '"+folder+"' in parents and trashed=false";
