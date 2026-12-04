@@ -451,6 +451,10 @@ def article(url):
     for embed in re.findall(r'<iframe\b[^>]*src=[\"\']([^\"\']+)[\"\']',page,re.I):
         u=urllib.parse.urlsplit(html.unescape(embed));match=re.match(r'/embed/([A-Za-z0-9_-]{11})$',u.path)
         if kind=='kan' and u.hostname in ['www.youtube.com','www.youtube-nocookie.com','youtube.com'] and match:media.append('https://www.youtube.com/watch?v='+match[1])
+    if kind=='kan':
+        # Diagnostic: which players Kan pages embed (host names only), to find a non-YouTube source.
+        hosts=sorted({urllib.parse.urlsplit(html.unescape(x)).hostname or '' for x in re.findall(r'<(?:iframe|script|source|video)\b[^>]*src=["\']([^"\']+)',page,re.I)}-{''})
+        print('kan_embeds',' '.join(hosts)[:400],'kaltura' if re.search(r'kaltura|entryId',page,re.I) else '','m3u8' if '.m3u8' in page else '',flush=True)
     for obj in objects:
         if any(t in ['VideoObject','AudioObject'] for t in ([obj.get('@type')] if isinstance(obj.get('@type'),str) else obj.get('@type',[]))):
             if obj.get('contentUrl'):media.append(obj['contentUrl'])
