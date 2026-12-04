@@ -45,11 +45,6 @@ def sanitize_video(source, destination, analyze, deadline_seconds=1500, analysis
         raise ValueError('video_decode_failed')
     width, height = int(cap.get(3)), int(cap.get(4))
     stride = max(1, round(fps/4))
-    # Long clips (common at i24) would pass the 3000-sample cap at four samples a second;
-    # sample them more sparsely instead of rejecting the whole clip.
-    frames_total = cap.get(cv2.CAP_PROP_FRAME_COUNT)
-    if math.isfinite(frames_total) and frames_total > 0:
-        stride = max(stride, math.ceil(frames_total / 2400))
     samples, scene, previous, frame_count, last = [], 0, None, 0, None
     # Optional sharper copy of the same clip, frame for frame: the analysis sees more detail than the
     # small file that is delivered. Boxes are relative, so they fit both. Where it ends early or cannot
@@ -80,7 +75,9 @@ def sanitize_video(source, destination, analyze, deadline_seconds=1500, analysis
                 samples.append({'frame': frame_count, 'scene': scene, 'image': base64.b64encode(jpg).decode()})
             last = view
             frame_count += 1
-            if len(samples) > 3000 or time.monotonic()-started > deadline_seconds:
+            # Four samples a second are kept for every clip (blur must follow movement);
+            # the cap allows clips up to about half an hour, longer ones are still rejected.
+            if len(samples) > 7200 or time.monotonic()-started > deadline_seconds:
                 raise ValueError('blur_analysis_budget_exceeded')
         if not frame_count:
             raise ValueError('empty_video')
