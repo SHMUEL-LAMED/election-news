@@ -165,9 +165,9 @@ def make_video(url, destination, deadline=None):
         inputs, maps = ['-i', str(downloaded)], ['-map', '0:v:0', '-map', '0:a:0']
     else:
         video, audio = video_inputs(url)
-        inputs = ['-user_agent', c.UA, '-protocol_whitelist', 'http,https,tcp,tls', '-i', video]
+        inputs = ['-user_agent', c.UA, '-rw_timeout', '30000000', '-protocol_whitelist', 'http,https,tcp,tls', '-i', video]
         if audio:
-            inputs += ['-user_agent', c.UA, '-protocol_whitelist', 'http,https,tcp,tls', '-i', audio]
+            inputs += ['-user_agent', c.UA, '-rw_timeout', '30000000', '-protocol_whitelist', 'http,https,tcp,tls', '-i', audio]
         maps = ['-map', '0:v:0', '-map', '1:a:0' if audio else '0:a:0']
     blur = os.environ.get('BLUR_WOMEN') == '1'
     # The local analyzer judges a sharper copy of the same frames; only the small file is delivered.
@@ -203,6 +203,32 @@ def make_video(url, destination, deadline=None):
         if detail:
             detail.unlink(missing_ok=True)
 
+
+def recover_video(key, media, destination, deadline):
+    # Refresh expiring publisher media URLs, retaining the exact article/media index.
+    article_url, separator, index_text = key.partition('#media=')
+    media_index = int(index_text) if separator else 0
+    for attempt in range(3):
+        if time.monotonic() >= deadline:
+            raise TimeoutError('video_download_budget_exceeded')
+        try:
+            return make_video(media, destination, deadline=deadline)
+        except Exception as error:
+            expired = c.error_code(error) in ('http_403', 'http_404', 'media_http_403', 'media_http_404')
+            if attempt == 2 or not (expired or c.transient_download_error(error)):
+                raise
+            delay = (2, 5)[attempt]
+            if deadline - time.monotonic() <= delay:
+                raise
+            print('video_download_retry', c.source(article_url), attempt + 2, flush=True)
+            time.sleep(delay)
+            try:
+                _, refreshed = c.article(article_url)
+                if media_index < len(refreshed) and refreshed[media_index]:
+                    media = refreshed[media_index]
+            except Exception as refresh_error:
+                # A failed refresh must not discard the still usable original URL.
+                print('video_refresh_failed', c.source(article_url), c.error_code(refresh_error), flush=True)
 
 def split_digest(clips, folder):
     # Keep each article as a separate attachment; split only long articles.
@@ -372,7 +398,7 @@ def main():
                 break
             try:
                 path = folder / ('clip-%03d.mp4' % len(clips))
-                duration = make_video(video, path, deadline=start + 6000)
+                duration = recover_video(key, video, path, deadline=start + 6000)
                 clips.append(path)
                 items.append({'id': key, 'title': title[:600], 'publishedAt': date})
                 print('video_ready', c.source(key), round(duration), flush=True)
