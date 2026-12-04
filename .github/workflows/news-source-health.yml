@@ -23,7 +23,7 @@ jobs:
       - name: Verify a short public video and audio download from each source
         run: |
           python - <<'PY'
-          import json, os, pathlib, subprocess, sys, tempfile, time
+          import json, os, pathlib, re, subprocess, sys, tempfile, time
           sys.path.insert(0, 'election-news')
           import collector as c
           import video_mail as v
@@ -59,6 +59,9 @@ jobs:
                       break
                   except Exception as error:
                       result['error'] = c.error_code(error)
+                      if isinstance(error, subprocess.CalledProcessError):
+                          detail = (error.stderr or b'').decode('utf-8', 'replace')
+                          result['diagnostic'] = re.sub(r'https?://[^\s]+', '[url]', detail)[-1200:]
               results[source] = result
               print('SOURCE_CHECK ' + json.dumps(result), flush=True)
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
