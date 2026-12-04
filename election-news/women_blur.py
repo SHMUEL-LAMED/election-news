@@ -45,6 +45,11 @@ def sanitize_video(source, destination, analyze, deadline_seconds=1500, analysis
         raise ValueError('video_decode_failed')
     width, height = int(cap.get(3)), int(cap.get(4))
     stride = max(1, round(fps/4))
+    # Long clips (common at i24) would pass the 3000-sample cap at four samples a second;
+    # sample them more sparsely instead of rejecting the whole clip.
+    frames_total = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+    if math.isfinite(frames_total) and frames_total > 0:
+        stride = max(stride, math.ceil(frames_total / 2400))
     samples, scene, previous, frame_count, last = [], 0, None, 0, None
     # Optional sharper copy of the same clip, frame for frame: the analysis sees more detail than the
     # small file that is delivered. Boxes are relative, so they fit both. Where it ends early or cannot
