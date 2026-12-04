@@ -37,6 +37,7 @@ class Redirect(urllib.request.HTTPRedirectHandler):
 OPENER=urllib.request.build_opener(Redirect,urllib.request.HTTPCookieProcessor(CookieJar()))
 
 def _direct_fetch_once(url,headers=None,data=None,timeout=30):
+    deadline = time.monotonic() + timeout
     public_url(url)
     req=urllib.request.Request(url,data=data,headers={'User-Agent':UA,**(headers or {})})
     try:response=OPENER.open(req,timeout=timeout)
@@ -45,9 +46,16 @@ def _direct_fetch_once(url,headers=None,data=None,timeout=30):
         error.close()
         response=OPENER.open(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0',**(headers or {})}),timeout=timeout)
     with response as r:
-        b=r.read(8*1024*1024+1)
-        if len(b)>8*1024*1024: raise ValueError('response_too_large')
-        return b
+        chunks = []
+        size = 0
+        while True:
+            if time.monotonic() >= deadline: raise TimeoutError('source_read_budget_exceeded')
+            chunk = r.read1(min(65536, 8*1024*1024 + 1 - size))
+            if time.monotonic() >= deadline: raise TimeoutError('source_read_budget_exceeded')
+            if not chunk: return b''.join(chunks)
+            size += len(chunk)
+            if size > 8*1024*1024: raise ValueError('response_too_large')
+            chunks.append(chunk)
 
 def transient_download_error(error):
     if isinstance(error, urllib.error.HTTPError):
