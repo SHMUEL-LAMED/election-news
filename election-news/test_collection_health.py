@@ -62,3 +62,13 @@ class CollectionHealth(unittest.TestCase):
             with self.assertRaises(TimeoutError):collector.direct_fetch('https://example.test',timeout=30)
             self.assertEqual(fetch.call_count,1)
             sleep.assert_not_called()
+
+    def test_slow_streaming_body_cannot_succeed_after_deadline(self):
+        from unittest.mock import patch, MagicMock
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read1.side_effect = [b'first', b'second', b'']
+        with patch.object(collector,'public_url'), patch.object(collector.OPENER,'open',return_value=response), patch.object(collector.time,'monotonic',side_effect=[0,1,2,3,31]):
+            with self.assertRaisesRegex(TimeoutError,'source_read_budget_exceeded'):
+                collector._direct_fetch_once('https://example.test',timeout=30)
+        self.assertEqual(response.read1.call_count,2)
