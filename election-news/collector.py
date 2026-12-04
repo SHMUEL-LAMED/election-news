@@ -149,15 +149,7 @@ def canonical(url):
 def relevant(title):
     return bool(re.search('סקר|מנדטים|בחירות|אחוז החסימה|קמפיין|פריימריז',title)) and not re.search(r'בחירות (בארה[״"]ב|בארצות הברית|בצרפת|בבריטניה|לרשות הפלסטינית)',title)
 def collectible(title):
-    return isinstance(title,str) and len(clean(title))>=4
-
-# Same modesty filter as worker.mjs (isAppropriate); the worker refuses these titles with 422 content_not_allowed.
-INAPPROPRIATE=re.compile(r'(?<![\u05D0-\u05EA])[ובהלמשכ]{0,2}(?:(?:מין|מיני|מינית|מיניים|מיניות|עירום|אונס|בגידה|רומן)(?![\u05D0-\u05EA])|אינטימ|הטרד[הות]|תקיפ[הת]\s*מינית?(?![\u05D0-\u05EA])|מעשה\s*מגונה|פדופיל|פורנו)')
-def appropriate(title):
-    return not INAPPROPRIATE.search(str(title or ''))
-
-def collection_failed(count,reports):
-    ignored={'stale_or_missing_publication_date','not_election_article','not_public_or_old','content_not_allowed'}
+    return isinstance(title,str) and len(clean(title))>=4		# xxxx xxxxxxx xxxxxx xx xxxxxx.xxx (xxxxxxxxxxxxx); xxx xxxxxx xxxxxxx xxxxx xxxxxx xxxx xxx xxxxxxxxxxxxxxxxxxx.	xxxxxxxxxxxxx=xx.xxxxxxx(x'(?	xx![\txxxx-\txxxx])[xxxxxxx]{x,x}(?:(?:xxx|xxxx|xxxxx|xxxxxx|xxxxxx|xxxxx|xxxx|xxxxx|xxxx)(?![\txxxx-\txxxx])|xxxxxx|xxxx[xxx]|xxxx[xx]\t*xxxxx?(?![\txxxx-\txxxx])|xxxx\t*xxxxx|xxxxxx|xxxxx)')	xxx xxxxxxxxxxx(xxxxx):	    xxxxxx xxx xxxxxxxxxxxxx.xxxxxx(xxx(xxxxx xx ''))		xxx xxxxxxxxxxxxxxxxx(xxxxx,xxxxxxx):	    xxxxxxx={'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxxxx'}
     return count==0 and any(x.get('status')=='blocked' and x.get('error') not in ignored for x in reports)
 
 def fair_candidates(candidates):
@@ -333,6 +325,9 @@ def discover():
         if source(url) and collectible(clean(title)):
             try:candidates[canonical(url)]=clean(title)
             except ValueError:pass
+    for url, item in RESHET_ITEMS.items():
+        if source(url) == 'reshet' and recent(item.get('publishDate')) and (item.get('video') or {}).get('kalturaId'):
+            add(url, item.get('title'))
     for url in ['https://mobile.mako.co.il/news','https://mobile.mako.co.il/news-israel-elections','https://www.kan.org.il/content/kan-news/','https://www.c14.co.il/']:
         try:
             page=fetch(url).decode()
@@ -527,7 +522,7 @@ def worker(endpoint,path,body=None,headers=None):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--endpoint',required=True);parser.add_argument('--max-files',type=int,default=16);parser.add_argument('--deadline-seconds',type=int,default=540);parser.add_argument('--dry-run',action='store_true');args=parser.parse_args()
     global ENDPOINT
-    endpoint=args.endpoint.rstrip('/');ENDPOINT=endpoint;start=time.monotonic();state=worker(endpoint,'/collector/state');uploaded=set(state['uploaded']);seen=set(state['seen']);RESHET_ITEMS.update(state.get('reshet_items',{}));candidates=discover();candidates={**{url:item['title'] for url,item in state.get('reshet_items',{}).items() if recent(item.get('publishDate'))},**candidates}
+    endpoint=args.endpoint.rstrip('/');ENDPOINT=endpoint;start=time.monotonic();state=worker(endpoint,'/collector/state');uploaded=set(state['uploaded']);seen=set(state['seen']);RESHET_ITEMS.update(state.get('reshet_items',{}));candidates=discover()
     for url in state['todo']:
         try:candidates.setdefault(canonical(url),'')
         except ValueError:pass
