@@ -149,7 +149,14 @@ def canonical(url):
 def relevant(title):
     return bool(re.search('סקר|מנדטים|בחירות|אחוז החסימה|קמפיין|פריימריז',title)) and not re.search(r'בחירות (בארה[״"]ב|בארצות הברית|בצרפת|בבריטניה|לרשות הפלסטינית)',title)
 def collectible(title):
-    return isinstance(title,str) and len(clean(title))>=4		# xxxx xxxxxxx xxxxxx xx xxxxxx.xxx (xxxxxxxxxxxxx); xxx xxxxxx xxxxxxx xxxxx xxxxxx xxxx xxx xxxxxxxxxxxxxxxxxxx.	xxxxxxxxxxxxx=xx.xxxxxxx(x'(?	xx![\txxxx-\txxxx])[xxxxxxx]{x,x}(?:(?:xxx|xxxx|xxxxx|xxxxxx|xxxxxx|xxxxx|xxxx|xxxxx|xxxx)(?![\txxxx-\txxxx])|xxxxxx|xxxx[xxx]|xxxx[xx]\t*xxxxx?(?![\txxxx-\txxxx])|xxxx\t*xxxxx|xxxxxx|xxxxx)')	xxx xxxxxxxxxxx(xxxxx):	    xxxxxx xxx xxxxxxxxxxxxx.xxxxxx(xxx(xxxxx xx ''))		xxx xxxxxxxxxxxxxxxxx(xxxxx,xxxxxxx):	    xxxxxxx={'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxxxx'}
+    return isinstance(title,str) and len(clean(title))>=4
+
+INAPPROPRIATE=re.compile(r'(?<![\u05D0-\u05EA])[\u05d5\u05d1\u05d4\u05dc\u05de\u05e9\u05db]{0,2}(?:(?:\u05de\u05d9\u05df|\u05de\u05d9\u05e0\u05d9|\u05de\u05d9\u05e0\u05d9\u05ea|\u05de\u05d9\u05e0\u05d9\u05d9\u05dd|\u05de\u05d9\u05e0\u05d9\u05d5\u05ea|\u05e2\u05d9\u05e8\u05d5\u05dd|\u05d0\u05d5\u05e0\u05e1|\u05d1\u05d2\u05d9\u05d3\u05d4|\u05e8\u05d5\u05de\u05df)(?![\u05D0-\u05EA])|\u05d0\u05d9\u05e0\u05d8\u05d9\u05de|\u05d4\u05d8\u05e8\u05d3[\u05d4\u05d5\u05ea]|\u05ea\u05e7\u05d9\u05e4[\u05d4\u05ea]\s*\u05de\u05d9\u05e0\u05d9\u05ea?(?![\u05D0-\u05EA])|\u05de\u05e2\u05e9\u05d4\s*\u05de\u05d2\u05d5\u05e0\u05d4|\u05e4\u05d3\u05d5\u05e4\u05d9\u05dc|\u05e4\u05d5\u05e8\u05e0\u05d5)')
+def appropriate(title):
+    return not INAPPROPRIATE.search(str(title or ''))
+
+def collection_failed(count,reports):
+    ignored={'stale_or_missing_publication_date','not_election_article','not_public_or_old','content_not_allowed'}
     return count==0 and any(x.get('status')=='blocked' and x.get('error') not in ignored for x in reports)
 
 def fair_candidates(candidates):
