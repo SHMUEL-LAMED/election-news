@@ -36,7 +36,7 @@ class Redirect(urllib.request.HTTPRedirectHandler):
         return redirected
 OPENER=urllib.request.build_opener(Redirect,urllib.request.HTTPCookieProcessor(CookieJar()))
 
-def direct_fetch(url,headers=None,data=None,timeout=30):
+def _direct_fetch_once(url,headers=None,data=None,timeout=30):
     public_url(url)
     req=urllib.request.Request(url,data=data,headers={'User-Agent':UA,**(headers or {})})
     try:response=OPENER.open(req,timeout=timeout)
@@ -48,6 +48,35 @@ def direct_fetch(url,headers=None,data=None,timeout=30):
         b=r.read(8*1024*1024+1)
         if len(b)>8*1024*1024: raise ValueError('response_too_large')
         return b
+
+def transient_download_error(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in (408, 429, 500, 502, 503, 504)
+    if isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError, subprocess.TimeoutExpired)):
+        return True
+    if isinstance(error, subprocess.CalledProcessError):
+        detail = error.stderr or b''
+        if isinstance(detail, bytes): detail = detail.decode('utf-8', 'replace')
+        return bool(re.search(r'timed? out|connection (?:reset|refused|closed)|temporary failure|network is unreachable|http (?:error |error: )?5\d\d|server returned 5\d\d|tls.*(?:failed|error)', detail, re.I))
+    return False
+
+def direct_fetch(url,headers=None,data=None,timeout=30):
+    # Retry reads only: POST uploads and session creation must never be duplicated.
+    deadline = time.monotonic() + timeout
+    for attempt in range(3):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0: raise TimeoutError('source_read_budget_exceeded')
+        try:
+            return _direct_fetch_once(url,headers,data,remaining)
+        except Exception as error:
+            if data is not None or attempt == 2 or not transient_download_error(error): raise
+            delay = (2, 5)[attempt]
+            if isinstance(error, urllib.error.HTTPError):
+                retry_after = error.headers.get('Retry-After', '') if error.headers else ''
+                if retry_after.isdigit(): delay = max(delay, int(retry_after))
+                error.close()
+            if deadline - time.monotonic() <= delay: raise
+            time.sleep(delay)
 
 def source_failure(body):
     text=body.decode('utf-8',errors='ignore')
