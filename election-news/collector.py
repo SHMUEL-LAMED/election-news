@@ -149,7 +149,9 @@ def canonical(url):
 def relevant(title):
     return bool(re.search('סקר|מנדטים|בחירות|אחוז החסימה|קמפיין|פריימריז',title)) and not re.search(r'בחירות (בארה[״"]ב|בארצות הברית|בצרפת|בבריטניה|לרשות הפלסטינית)',title)
 def collectible(title):
-    return isinstance(title,str) and len(clean(title))>=4		# xxxx xxxxxxx xxxxxx xx xxxxxx.xxx (xxxxxxxxxxxxx); xxx xxxxxx xxxxxxx xxxxx xxxxxx xxxx xxx xxxxxxxxxxxxxxxxxxx.	xxxxxxxxxxxxx=xx.xxxxxxx(x'(?	xx![\txxxx-\txxxx])[xxxxxxx]{x,x}(?:(?:xxx|xxxx|xxxxx|xxxxxx|xxxxxx|xxxxx|xxxx|xxxxx|xxxx)(?![\txxxx-\txxxx])|xxxxxx|xxxx[xxx]|xxxx[xx]\t*xxxxx?(?![\txxxx-\txxxx])|xxxx\t*xxxxx|xxxxxx|xxxxx)')	xxx xxxxxxxxxxx(xxxxx):	    xxxxxx xxx xxxxxxxxxxxxx.xxxxxx(xxx(xxxxx xx ''))		xxx xxxxxxxxxxxxxxxxx(xxxxx,xxxxxxx):	    xxxxxxx={'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxxxx'}
+    return isinstance(title,str) and len(clean(title))>=4
+
+# xxxx xxxxxxx xxxxxx xx xxxxxx.xxx (xxxxxxxxxxxxx); xxx xxxxxx xxxxxxx xxxxx xxxxxx xxxx xxx xxxxxxxxxxxxxxxxxxx.	xxxxxxxxxxxxx=xx.xxxxxxx(x'(?<![\txxxx-\txxxx])[xxxxxxx]{x,x}(?:(?:xxx|xxxx|xxxxx|xxxxxx|xxxxxx|xxxxx|xxxx|xxxxx|xxxx)(?![\txxxx-\txxxx])|xxxxxx|xxxx[xxx]|xxxx[xx]\t*xxxxx?(?![\txxxx-\txxxx])|xxxx\t*xxxxx|xxxxxx|xxxxx)')	xxx xxxxxxxxxxx(xxxxx):	    xxxxxx xxx xxxxxxxxxxxxx.xxxxxx(xxx(xxxxx xx ''))		xxx xxxxxxxxxxxxxxxxx(xxxxx,xxxxxxx):	    xxxxxxx={'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxx','xxxxxxxxxxxxxxxxxxx'}
     return count==0 and any(x.get('status')=='blocked' and x.get('error') not in ignored for x in reports)
 
 def fair_candidates(candidates):
