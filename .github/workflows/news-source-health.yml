@@ -1,0 +1,72 @@
+name: Live news source download checks
+on:
+  pull_request:
+    paths:
+      - election-news/**
+      - .github/workflows/news-source-health.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-downloads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install media tools
+        run: |
+          python -m pip install "yt-dlp[default]==2026.10.21"
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg
+      - name: Verify a short public video and audio download from each source
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, re, subprocess, sys, tempfile, time
+          sys.path.insert(0, 'election-news')
+          import collector as c
+          import video_mail as v
+          sources = ('n12', 'reshet', 'kan', 'c14', 'i24')
+          results = {}
+          candidates = c.discover()
+          for source in sources:
+              urls = [u for u in c.fair_candidates(candidates) if c.source(u) == source]
+              result = {'source': source, 'candidates': len(urls), 'tested': 0, 'status': 'failed', 'phase': 'discovery', 'error': 'no_current_candidates'}
+              for url in urls[:2]:
+                  result['tested'] += 1
+                  result['phase'] = 'metadata'
+                  try:
+                      title, media = c.article(url)
+                      media = [m for m in media if m]
+                      if not media:
+                          result['error'] = 'no_video_in_article'
+                          continue
+                      result['phase'] = 'download'
+                      with tempfile.TemporaryDirectory() as tmp:
+                          output = pathlib.Path(tmp) / 'probe.mp4'
+                          if 'youtube.com/' in media[0]:
+                              subprocess.run([sys.executable, '-m', 'yt_dlp', '--no-playlist', '--socket-timeout', '15', '--retries', '1', '--download-sections', '*0-2', '-f', 'worst[ext=mp4]', '-o', str(output), media[0]], check=True, capture_output=True, timeout=90)
+                          else:
+                              video, audio = v.video_inputs(media[0])
+                              inputs = ['-user_agent', c.UA, '-rw_timeout', '15000000', '-protocol_whitelist', 'http,https,tcp,tls', '-i', video]
+                              if audio:
+                                  inputs += ['-user_agent', c.UA, '-rw_timeout', '15000000', '-protocol_whitelist', 'http,https,tcp,tls', '-i', audio]
+                              subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', *inputs, '-map', '0:v:0', '-map', '1:a:0' if audio else '0:a:0', '-t', '2', '-vf', 'scale=160:-2', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-y', str(output)], check=True, capture_output=True, timeout=90)
+                          result['duration'] = round(v.probe(output), 2)
+                          result['bytes'] = output.stat().st_size
+                          result.update(status='passed', phase='video_and_audio_verified', error='')
+                      break
+                  except Exception as error:
+                      result['error'] = c.error_code(error)
+                      if isinstance(error, subprocess.CalledProcessError):
+                          detail = (error.stderr or b'').decode('utf-8', 'replace')
+                          result['diagnostic'] = re.sub(r'https?://[^\s]+', '[url]', detail)[-1200:]
+              results[source] = result
+              print('SOURCE_CHECK ' + json.dumps(result), flush=True)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('## Live source download checks\n\n| Source | Result | Phase | Error | Candidates | Tested |\n|---|---|---|---|---:|---:|\n')
+              for r in results.values():
+                  summary.write('| {source} | {status} | {phase} | {error} | {candidates} | {tested} |\n'.format(**r))
+          print('SOURCE_CHECK_COMPLETE ' + json.dumps(results), flush=True)
+          PY
