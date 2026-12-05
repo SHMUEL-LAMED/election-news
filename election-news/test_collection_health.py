@@ -72,3 +72,19 @@ class CollectionHealth(unittest.TestCase):
             with self.assertRaisesRegex(TimeoutError,'source_read_budget_exceeded'):
                 collector._direct_fetch_once('https://example.test',timeout=30)
         self.assertEqual(response.read1.call_count,2)
+
+
+class KanOwnPlayer(unittest.TestCase):
+    def test_prefers_kan_hls_over_youtube_and_ignores_other_hosts(self):
+        page = ('<iframe src="https://www.youtube.com/embed/abcdefghijk"></iframe>'
+                '<script>{"a":"https:\\/\\/r.il.cdn-redge.media\\/kan\\/x\\/index.m3u8?t=1",'
+                '"b":"https://evil.example/x.m3u8"}</script>')
+        saved = collector.article_page, collector.remember_date, collector.collectible
+        collector.article_page = lambda url, kind: (page, 'סקר', None, [], {})
+        collector.remember_date = lambda *a: None
+        collector.collectible = lambda t: True
+        try:
+            _, media = collector.article('https://www.kan.org.il/content/kan-news/politic/123456/')
+        finally:
+            collector.article_page, collector.remember_date, collector.collectible = saved
+        self.assertEqual(media, ['https://r.il.cdn-redge.media/kan/x/index.m3u8?t=1'])

@@ -455,6 +455,13 @@ def article(url):
         # Diagnostic: which players Kan pages embed (host names only), to find a non-YouTube source.
         hosts=sorted({urllib.parse.urlsplit(html.unescape(x)).hostname or '' for x in re.findall(r'<(?:iframe|script|source|video)\b[^>]*src=["\']([^"\']+)',page,re.I)}-{''})
         print('kan_embeds',' '.join(hosts)[:400],'kaltura' if re.search(r'kaltura|entryId',page,re.I) else '','m3u8' if '.m3u8' in page else '',flush=True)
+        # Kan's own player streams public HLS from its CDN; prefer it to the YouTube embed,
+        # which YouTube blocks for server addresses.
+        own=[]
+        for stream in dict.fromkeys(html.unescape(x).replace('\\/','/') for x in re.findall(r'https:(?:\\?/){2}[A-Za-z0-9.-]+(?:\\?/[^"\'\s<>]*?)?\.m3u8[^"\'\s<>]*',page)):
+            host=urllib.parse.urlsplit(stream).hostname or ''
+            if host=='kan.org.il' or host.endswith('.kan.org.il') or host.endswith('.cdn-redge.media'):own.append(stream)
+        if own:media=own  # the same clips as the YouTube embed; avoid adding them twice
     for obj in objects:
         if any(t in ['VideoObject','AudioObject'] for t in ([obj.get('@type')] if isinstance(obj.get('@type'),str) else obj.get('@type',[]))):
             if obj.get('contentUrl'):media.append(obj['contentUrl'])
