@@ -426,7 +426,12 @@ def main():
             if os.environ.get('POST_BLUR') == '1':
                 postprocess_archive(mail)
             if failures:
-                raise SystemExit('no_video_collected: source failures; no email sent')
+                # News sites often refuse GitHub's servers for a while (login or
+                # region checks). Nothing was marked sent, so the next scheduled
+                # run retries the same clips; report it without failing the run.
+                blocked = ', '.join(['total=%d' % failures] + ['%s=%d' % x for x in sorted(source_failures.items())])
+                print('::warning::no_video_collected: source failures (%s); no email sent, will retry next run' % blocked, flush=True)
+                return
             print('no_new_videos', flush=True)
             return
         parts = split_digest(clips, folder)
