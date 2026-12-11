@@ -31,7 +31,24 @@ export function validateVideoManifest(value, now=Date.now()) {
  }
  if(value.partTitles!==undefined&&(!Array.isArray(value.partTitles)||value.partTitles.length!==value.parts||value.partTitles.some(x=>typeof x!=='string'||!x.trim()||x.length>700)))throw Error('invalid_part_titles');
  if(value.partChannels!==undefined&&(!Array.isArray(value.partChannels)||value.partChannels.length!==value.parts||value.partChannels.some(x=>typeof x!=='string'||!/^[\p{L}\p{N} ]{1,40}$/u.test(x))))throw Error('invalid_part_channels');
- return {...(value.partTitles?{partTitles:value.partTitles}:{}),...(value.partChannels?{partChannels:value.partChannels}:{}),items:value.items.map(x=>({id:x.id,title:x.title,publishedAt:x.publishedAt})),parts:value.parts};
+ const indices=value.partItemIndices;
+ if(indices!==undefined&&(!Array.isArray(indices)||indices.length!==value.parts||
+    indices.some((x,i)=>!Number.isInteger(x)||x<0||x>=value.items.length||(i>0&&x<indices[i-1]))||
+    new Set(indices).size!==value.items.length))throw Error('invalid_part_item_indices');
+ return {...(indices?{partItemIndices:indices}:{}),...(value.partTitles?{partTitles:value.partTitles}:{}),...(value.partChannels?{partChannels:value.partChannels}:{}),items:value.items.map(x=>({id:x.id,title:x.title,publishedAt:x.publishedAt})),parts:value.parts};
+}
+
+const publicationDay = publishedAt => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jerusalem',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(publishedAt));
+
+function partPublicationDay(batch, part) {
+ const itemIndex=batch.partItemIndices?.[part-1];
+ if(itemIndex!==undefined)return publicationDay(batch.items[itemIndex].publishedAt);
+ // Compatibility for old clients: every item has at least one part. Never guess a day
+ // when an old batch spans different publication days and its split mapping is unknown.
+ if(batch.parts===batch.items.length)return publicationDay(batch.items[part-1].publishedAt);
+ const days=new Set(batch.items.map(item=>publicationDay(item.publishedAt)));
+ if(days.size===1)return days.values().next().value;
+ throw Error('part_source_mapping_missing');
 }
 
 export function parseWomenFrameResult(value,count){
@@ -267,6 +284,12 @@ export function createVideoMailBridge({verify, google, storeVideo, loadVideo, re
     if(manifest.items.some(x=>sent.has(x.id)))return json({error:'already_sent_items'},409);
     const pending=existing||{...manifest,id,sent:[],createdAt:Date.now()};
     if(pending.parts!==manifest.parts)return json({error:'part_count_changed'},409);
+    if(existing&&manifest.partItemIndices){
+     const sameOrder=pending.items.every((x,i)=>x.id===manifest.items[i]?.id);
+     const sameMapping=!pending.partItemIndices||pending.partItemIndices.every((x,i)=>x===manifest.partItemIndices[i]);
+     if(!sameOrder||!sameMapping)return json({error:'part_source_mapping_changed'},409);
+     pending.partItemIndices=manifest.partItemIndices;
+    }
     await put(env,'pending',pending);return json(pending);
    }
    const match=/^\/news-video\/part\/([a-f0-9]{64})\/(\d+)$/.exec(path);
@@ -288,14 +311,14 @@ export function createVideoMailBridge({verify, google, storeVideo, loadVideo, re
     if(pending.delivery==='single-email'||!sendMail){
      const title=pending.partTitles?.[part-1]||(pending.items.length===1?pending.items[0].title:'כתבות חדשות — חלק '+part);
      const name=archiveFilename(title,pending.id,part);
-     const day=new Date(pending.createdAt).toLocaleDateString('en-CA',{timeZone:'Asia/Jerusalem'});
+     const day=partPublicationDay(pending,part);
      const saved=await storeVideo(env,{name,bytes:video,day,channel:pending.partChannels?.[part-1]});
      if(!saved?.id||!saved.webViewLink)throw Error('drive_upload_not_confirmed');
      const link=new URL(saved.webViewLink);
      if(link.protocol!=='https:'||link.hostname!=='drive.google.com')throw Error('invalid_drive_link');
      const rawHash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',video))].map(x=>x.toString(16).padStart(2,'0')).join('');
      const key=pending.id+':'+part;
-     await put(env,`file:${key}`,{id:saved.id,url:link.href,name,size,rawHash});
+     await put(env,`file:${key}`,{id:saved.id,url:link.href,name,size,rawHash,publicationDay:day});
      if(request.headers.get('X-News-Filter')!=='women-body-v1'){
       const queue=await get(env,'post-blur',[]);
       if(!queue.some(x=>x.key===key))await put(env,'post-blur',[...queue,{key,batch:pending.id,part,rawHash}]);
