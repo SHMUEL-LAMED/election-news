@@ -80,11 +80,38 @@ test('oversized batch sends one mail with all private Drive links and no attachm
  assert.match(body,/saved1/);assert.match(body,/saved2/);assert.match(body,/-3.mp4/);
 });
 
-test('daily archive uses Jerusalem batch date consistently across retries',async()=>{
- const s=setup();const b=await(await s.route(s.request('/news-video/start',JSON.stringify({items:[s.item],parts:2})),s.env)).json();
- b.createdAt=Date.parse('2026-10-31T22:30:00Z');s.values.set('news-video:pending',JSON.stringify(b));
- await upload(s,b,1);await upload(s,b,2);
- assert.deepEqual(s.days,['2026-11-01','2026-11-01']);
+test('each video part goes to the original Israel publication day, not the batch day',async()=>{
+ const s=setup(false);
+ const item=(slug,publishedAt)=>({id:'https://www.mako.co.il/news/Article-'+slug+'.htm',title:'כתבת בחירות',publishedAt});
+ const items=[item('A','2026-10-31T21:59:59Z'),item('B','2026-10-31T22:00:00Z')];
+ const manifest=validateVideoManifest({items,parts:3,partItemIndices:[0,0,1]},Date.parse('2026-11-01T08:00:00Z'));
+ const b={...manifest,id:'a'.repeat(64),delivery:'drive-only',createdAt:Date.parse('2026-11-02T08:00:00Z'),sent:[]};
+ s.values.set('news-video:pending',JSON.stringify(b));
+ await upload(s,b,1);await upload(s,b,1);await upload(s,b,2);await upload(s,b,3);
+ assert.deepEqual(s.days,['2026-10-31','2026-10-31','2026-11-01']);
+});
+
+test('invalid part-to-source mapping is refused',()=>{
+ const s=setup(),items=[s.item,{...s.item,id:s.item.id+'#media=1'}];
+ for(const indices of [[0,0,0],[1,0,1],[0,0,2],[0,1],['0',0,1]]){
+  assert.throws(()=>validateVideoManifest({items,parts:3,partItemIndices:indices}),/invalid_part_item_indices/);
+ }
+});
+
+test('older pending batch gains a mapping on retry without replacing publication metadata',async()=>{
+ const s=setup(false),items=[s.item,{...s.item,id:s.item.id+'#media=1',publishedAt:new Date(Date.now()-86400000).toISOString()}];
+ const start=manifest=>s.route(s.request('/news-video/start',JSON.stringify(manifest)),s.env);
+ const first=await (await start({items,parts:3})).json();
+ assert.equal((await upload(s,first,1)).status,502);
+ assert.equal(s.days.length,0);
+ const retry=await(await start({items,parts:3,partItemIndices:[0,0,1]})).json();
+ assert.equal(retry.id,first.id);
+ assert.deepEqual(retry.partItemIndices,[0,0,1]);
+ assert.equal((await start({items,parts:3,partItemIndices:[0,1,1]})).status,409);
+ assert.equal((await start({items:[...items].reverse(),parts:3,partItemIndices:[0,0,1]})).status,409);
+ await upload(s,retry,1);await upload(s,retry,2);await upload(s,retry,3);
+ assert.notEqual(s.days[0],s.days[2]);
+ assert.equal(s.days[0],s.days[1]);
 });
 
 test('Drive-only mode archives every file without sending any email',async()=>{

@@ -245,6 +245,14 @@ def split_digest(clips, folder):
     return parts
 
 
+def part_item_index(part, number, items):
+    match = re.fullmatch(r'part-(\d+)-(\d+)\.mp4', part.name)
+    index = int(match[1]) if match else number
+    if index >= len(items):
+        raise ValueError('part_article_mapping_missing')
+    return index
+
+
 CHANNEL_FOLDERS = {'kan': 'כאן 11', 'n12': 'חדשות 12', 'reshet': 'חדשות 13', 'c14': 'ערוץ 14', 'i24': 'i24NEWS'}
 
 
@@ -252,10 +260,7 @@ def part_channels(parts, items):
     # The Drive archive files each part under its day and then its channel.
     channels = []
     for number, part in enumerate(parts):
-        match = re.fullmatch(r'part-(\d+)-(\d+)\.mp4', part.name)
-        index = int(match[1]) if match else number
-        if index >= len(items):
-            raise ValueError('part_article_mapping_missing')
+        index = part_item_index(part, number, items)
         channels.append(CHANNEL_FOLDERS.get(c.source(items[index]['id']), 'אחר'))
     return channels
 
@@ -264,9 +269,7 @@ def part_titles(parts, items):
     titles = []
     for number, part in enumerate(parts):
         match = re.fullmatch(r'part-(\d+)-(\d+)\.mp4', part.name)
-        index = int(match[1]) if match else number
-        if index >= len(items):
-            raise ValueError('part_article_mapping_missing')
+        index = part_item_index(part, number, items)
         title = items[index]['title']
         siblings = [x for x in parts if x.name.startswith('part-%03d-' % index)]
         if len(siblings) > 1:
@@ -368,7 +371,8 @@ def main():
     pending = state.get('pending')
     if pending:
         candidates = {x['id'].split('#')[0]: x['title'] for x in pending['items']}
-        required = {x['id'] for x in pending['items']}
+        pinned = {x['id']: (i, x) for i, x in enumerate(pending['items'])}
+        required = set(pinned)
         # discover() is skipped here, so restore the pinned YouTube feed entries from the batch itself.
         for x in pending['items']:
             if urllib.parse.urlsplit(x['id']).hostname == 'www.youtube.com' and c.source(x['id']):
@@ -408,14 +412,15 @@ def main():
                 kind = c.source(url)
                 source_failures[kind] = source_failures.get(kind, 0) + 1
                 print('video_source_failed', c.source(url), c.error_code(error), flush=True)
-        for date, key, title, video in sorted(resolved, key=lambda x: (c.publication_time(x[0]), x[1])):
+        order = (lambda x: pinned[x[1]][0]) if pending else (lambda x: (c.publication_time(x[0]), x[1]))
+        for date, key, title, video in sorted(resolved, key=order):
             if time.monotonic() - start > 5400:
                 break
             try:
                 path = folder / ('clip-%03d.mp4' % len(clips))
                 duration = recover_video(key, video, path, deadline=start + 6000)
                 clips.append(path)
-                items.append({'id': key, 'title': title[:600], 'publishedAt': date})
+                items.append(pinned[key][1] if pending else {'id': key, 'title': title[:600], 'publishedAt': date})
                 print('video_ready', c.source(key), round(duration), flush=True)
             except Exception as error:
                 failures += 1
@@ -435,7 +440,7 @@ def main():
             print('no_new_videos', flush=True)
             return
         parts = split_digest(clips, folder)
-        batch = c.worker(mail, '/news-video/start', json.dumps({'items': items, 'parts': len(parts), 'partTitles': part_titles(parts, items), 'partChannels': part_channels(parts, items)}, ensure_ascii=False).encode(), {'Content-Type': 'application/json'})
+        batch = c.worker(mail, '/news-video/start', json.dumps({'items': items, 'parts': len(parts), 'partTitles': part_titles(parts, items), 'partChannels': part_channels(parts, items), 'partItemIndices': [part_item_index(part, i, items) for i, part in enumerate(parts)]}, ensure_ascii=False).encode(), {'Content-Type': 'application/json'})
         result = {}
         for number, part in enumerate(parts, 1):
             if number in batch.get('sent', []):
