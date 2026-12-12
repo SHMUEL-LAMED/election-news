@@ -222,7 +222,10 @@ def article_metadata(page,kind):
     date=news.get('datePublished')
     if not date and kind=='n12':
         date=page_data.get('header',{}).get('publishDate',{}).get('datetime') or page_data.get('seo',{}).get('publishedTime')
-    return title,date,objects,page_data
+    # Media must belong to the selected article, not another JSON-LD item
+    # (recommendations, live players or embedded unrelated stories).
+    owned=list(walk(news.get('video', [])))+list(walk(news.get('audio', [])))
+    return title,date,owned,page_data
 
 def article_page(url,kind):
     variants=[url]
@@ -250,10 +253,11 @@ def mako_videos(page_data,objects):
     videos=[];seen=set()
     # Only this article's main video and body, never recommendations or navigation.
     header=page_data.get('header',{})
-    for x in [header.get('mainVideo')]+list(walk(page_data.get('content',{}))):
+    for x in [header.get('mainVideo')]:
         if not isinstance(x,dict) or not all(x.get(k) for k in ['videoVcmId','videoChannelId','videoGalleryChannelId']):continue
         if x.get('isLive'):continue
         if x['videoVcmId'] not in seen:videos.append(x);seen.add(x['videoVcmId'])
+    if videos:return videos
     for x in objects:
         embed=x.get('embedUrl','')
         if x.get('@type')!='VideoObject' or not isinstance(embed,str):continue
@@ -448,25 +452,10 @@ def article(url):
                 print('clip_failed','n12',error_code(error),flush=True)
         return title,media
     media=[]
-    for embed in re.findall(r'<iframe\b[^>]*src=[\"\']([^\"\']+)[\"\']',page,re.I):
-        u=urllib.parse.urlsplit(html.unescape(embed));match=re.match(r'/embed/([A-Za-z0-9_-]{11})$',u.path)
-        if kind=='kan' and u.hostname in ['www.youtube.com','www.youtube-nocookie.com','youtube.com'] and match:media.append('https://www.youtube.com/watch?v='+match[1])
-    if kind=='kan':
-        # Diagnostic: which players Kan pages embed (host names only), to find a non-YouTube source.
-        hosts=sorted({urllib.parse.urlsplit(html.unescape(x)).hostname or '' for x in re.findall(r'<(?:iframe|script|source|video)\b[^>]*src=["\']([^"\']+)',page,re.I)}-{''})
-        print('kan_embeds',' '.join(hosts)[:400],'kaltura' if re.search(r'kaltura|entryId',page,re.I) else '','m3u8' if '.m3u8' in page else '',flush=True)
-        # Kan's own player streams public HLS from its CDN; prefer it to the YouTube embed,
-        # which YouTube blocks for server addresses.
-        own=[]
-        for stream in dict.fromkeys(html.unescape(x).replace('\\/','/') for x in re.findall(r'https:(?:\\?/){2}[A-Za-z0-9.-]+(?:\\?/[^"\'\s<>]*?)?\.m3u8[^"\'\s<>]*',page)):
-            host=urllib.parse.urlsplit(stream).hostname or ''
-            if host=='kan.org.il' or host.endswith('.kan.org.il') or host.endswith('.cdn-redge.media'):own.append(stream)
-        if own:media=own  # the same clips as the YouTube embed; avoid adding them twice
     for obj in objects:
         if any(t in ['VideoObject','AudioObject'] for t in ([obj.get('@type')] if isinstance(obj.get('@type'),str) else obj.get('@type',[]))):
             if obj.get('contentUrl'):media.append(obj['contentUrl'])
             elif kind=='c14' and str(obj.get('embedUrl','')).startswith('https://snippet.univtec.com/'):media.extend(immergo(obj['embedUrl']))
-    for block in re.findall(r'<(?:audio|video)\b[^>]*>[\s\S]*?</(?:audio|video)>',page,re.I):media.extend(html.unescape(x) for x in re.findall(r'\bsrc=["\']([^"\']+)',block))
     return title,list(dict.fromkeys(media))
 
 def hls_input(url,depth=0):
