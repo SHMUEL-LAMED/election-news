@@ -1,0 +1,52 @@
+name: News automatic recovery
+run-name: ניטור והתאוששות של מערכת החדשות
+on:
+  schedule:
+    - cron: '13,28,43,58 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: election-news-watchdog
+  cancel-in-progress: false
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const repo = context.repo;
+            const now = Date.now();
+            const age = t => t ? (now - Date.parse(t))/60000 : 0;
+            const workflow_id = 'election-news.yml';
+            const {data} = await github.rest.actions.listWorkflowRuns({...repo,workflow_id,branch:'main',per_page:30});
+            const runs = data.workflow_runs;
+            const summary = [];
+            const kind = r => r.display_title === 'איסוף כתבות לשלוחה 1' ? 'collect' :
+              r.display_title === 'וידאו וארכיון דרייב' ? 'video' : null;
+            const latest = {};
+            for (const r of runs) if (kind(r) && !latest[kind(r)]) latest[kind(r)] = r;
+            for (const [type,r] of Object.entries(latest)) {
+              if (r.status === 'completed' && r.conclusion === 'failure' && r.run_attempt === 1 && age(r.updated_at) < 90) {
+                await github.rest.actions.reRunWorkflowFailedJobs({...repo,run_id:r.id});
+                summary.push(type + ': restarted failed jobs once, #' + r.run_number);
+                continue;
+              }
+              if (r.status === 'in_progress') {
+                const {data:jobs} = await github.rest.actions.listJobsForWorkflowRun({...repo,run_id:r.id,filter:'latest',per_page:100});
+                const target = jobs.jobs.find(j => j.name === (type === 'collect' ? 'collect' : 'video-mail') && j.status === 'in_progress');
+                // Use job start, never queue age; allow the configured timeout plus grace.
+                if (target && age(target.started_at) > (type === 'collect' ? 35 : 150)) {
+                  await github.rest.actions.cancelWorkflowRun({...repo,run_id:r.id});
+                  summary.push(type + ': cancelled genuinely overdue run #' + r.run_number + '; next scheduled run will resume');
+                  continue;
+                }
+              }
+              summary.push(type + ': ' + r.status + '/' + (r.conclusion || 'running') + ', #' + r.run_number);
+            }
+            if (!summary.length) summary.push('No recent classified collection runs.');
+            for (const line of summary) core.info(line);
+            await core.summary.addHeading('News recovery').addList(summary).write();
