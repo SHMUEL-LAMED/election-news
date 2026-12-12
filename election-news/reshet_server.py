@@ -8,14 +8,40 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urljoin, urlsplit
 import collector
 
-LISTINGS = ('/news/politics/politics/', '/tags/survey/')
+LISTINGS = ('/news/politics/politics/', '/news/politics/', '/tags/survey/')
 LOCK = threading.Lock()
 CACHE = None
 CACHE_TIME = 0
 
+def listing_objects(path):
+    # Read the publisher's public pages first, including changed Next.js schemas.
+    # Preserve diagnostics for each candidate, rather than returning an unexplained 502.
+    failures = []
+    for host in ('13tv.co.il','www.13tv.co.il'):
+        for suffix in (path, '/qdata'+path+'?qdata=json'):
+            try:
+                body = collector.direct_fetch('https://'+host+suffix,timeout=8)
+                if collector.source_failure(body):
+                    raise ValueError('source_access_error')
+                page = body.decode('utf-8')
+                try: data = json.loads(page)
+                except ValueError: data = collector.next_data(page)
+                if not isinstance(data,dict) or not data:
+                    raise ValueError('invalid_listing_schema')
+                matches = [x for x in collector.walk(data) if x.get('link') and x.get('title') and x.get('publishDate')]
+                if not matches:
+                    raise ValueError('no_dated_listing_items')
+                print('reshet_listing_ok',host,suffix,len(matches),flush=True)
+                return matches
+            except Exception as error:
+                code = collector.error_code(error)
+                failures.append(code)
+                print('reshet_listing_error',host,suffix,code,flush=True)
+    raise ValueError('listing_unavailable:'+','.join(failures))
+
 def scan(path):
     items = {}
-    for x in collector.walk(collector.reshet_data('https://13tv.co.il'+path).get('Content', {})):
+    for x in listing_objects(path):
         title = x.get('title')
         date = x.get('publishDate')
         video = x.get('video') or {}
@@ -37,11 +63,12 @@ def catalog():
         if CACHE is not None and time.monotonic()-CACHE_TIME < 120:
             return CACHE
         items, errors = {}, []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
             jobs = {pool.submit(scan,p): p for p in LISTINGS}
             for job in concurrent.futures.as_completed(jobs):
                 try: items.update(job.result())
-                except Exception as error: errors.append({'source': jobs[job], 'error': collector.error_code(error)})
+                except Exception as error:
+                    errors.append({'source': jobs[job], 'error': str(error)[:160] if str(error).startswith('listing_unavailable:') else collector.error_code(error)})
         result = {'source':'reshet','items':items,'errors':errors}
         if len(errors) < len(LISTINGS):
             CACHE, CACHE_TIME = result, time.monotonic()
