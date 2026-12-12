@@ -5,6 +5,8 @@ on:
       - election-news/**
       - .github/workflows/news-source-health.yml
   workflow_dispatch:
+  schedule:
+    - cron: '19 * * * *'
 permissions:
   contents: read
 jobs:
