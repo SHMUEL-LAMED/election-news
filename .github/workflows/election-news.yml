@@ -1,4 +1,5 @@
 name: סקרים וכתבות — שלוחה 1
+run-name: "${{ github.event_name == 'pull_request' && 'בדיקות קוד' || (inputs.blur_existing || (github.event_name == 'push' && contains(github.event.head_commit.message, '[blur-now]'))) && 'טשטוש קבצים קיימים' || (github.event.schedule == '1-56/5 * * * *' || github.event.schedule == '7 * * * *' || inputs.video_email || inputs.video_mail_check_only || inputs.blur_check_only || inputs.repair_archive || inputs.eretz_latest || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[video-now]') || contains(github.event.head_commit.message, '[eretz-now]')))) && 'וידאו וארכיון דרייב' || 'איסוף כתבות לשלוחה 1' }}"
 on:
   workflow_dispatch:
     inputs:
@@ -53,7 +54,7 @@ jobs:
       - run: node --test election-news/*.test.mjs
   collect:
     needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event.schedule != '1-56/5 * * * *' && github.event.schedule != '7 * * * *' && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[video-now]')) && !inputs.eretz_latest && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[eretz-now]')) && !inputs.blur_existing && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[blur-now]')) && !inputs.video_mail_check_only && !inputs.blur_check_only && !inputs.repair_archive
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event.schedule != '1-56/5 * * * *' && github.event.schedule != '7 * * * *' && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[video-now]')) && !inputs.eretz_latest && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[eretz-now]')) && !inputs.blur_existing && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[blur-now]')) && !inputs.video_email && !inputs.video_mail_check_only && !inputs.blur_check_only && !inputs.repair_archive
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
