@@ -46,15 +46,16 @@ def _direct_fetch_once(url,headers=None,data=None,timeout=30):
         error.close()
         response=OPENER.open(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0',**(headers or {})}),timeout=timeout)
     with response as r:
+        limit = 16*1024*1024 if re.fullmatch(r"/news-video/post-blur/[a-f0-9]{64}/\d+", urllib.parse.urlsplit(url).path) and headers and headers.get("Authorization") else 8*1024*1024
         chunks = []
         size = 0
         while True:
             if time.monotonic() >= deadline: raise TimeoutError('source_read_budget_exceeded')
-            chunk = r.read1(min(65536, 8*1024*1024 + 1 - size))
+            chunk = r.read1(min(65536, limit + 1 - size))
             if time.monotonic() >= deadline: raise TimeoutError('source_read_budget_exceeded')
             if not chunk: return b''.join(chunks)
             size += len(chunk)
-            if size > 8*1024*1024: raise ValueError('response_too_large')
+            if size > limit: raise ValueError('response_too_large')
             chunks.append(chunk)
 
 def transient_download_error(error):

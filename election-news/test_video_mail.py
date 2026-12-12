@@ -90,6 +90,7 @@ class VideoDigestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             clips = [folder / 'clip-000.mp4', folder / 'clip-001.mp4']
+            for clip in clips:clip.write_bytes(b'mp4')
             commands = []
             def segment(command, **kwargs):
                 commands.append(command)
@@ -99,6 +100,7 @@ class VideoDigestTests(unittest.TestCase):
             self.assertEqual(len(parts), 2)
             self.assertEqual([c[c.index('-i') + 1] for c in commands], list(map(str, clips)))
             self.assertNotEqual(parts[0].name, parts[1].name)
+            self.assertTrue(all('-segment_time' not in command for command in commands))
 
     def test_first_run_uses_israel_day_and_future_dates_are_rejected(self):
         now = dt.datetime(2026, 10, 30, 0, 0, tzinfo=dt.timezone.utc)

@@ -1,6 +1,7 @@
 // Narrow server-to-server bridge: the pinned collector can mail only its owner.
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me/';
 const LIMIT = 8 * 1024 * 1024;
+const ARCHIVE_LIMIT = 16 * 1024 * 1024;
 const PENDING_TTL = 86400000;
 const INTENT_GRACE = 30 * 60000;
 const HOSTS = ['mako.co.il','n12.co.il','13tv.co.il','c14.co.il','i24news.tv','kan.org.il','youtube.com'];
@@ -175,9 +176,9 @@ export function createVideoMailBridge({verify, google, storeVideo, loadVideo, re
     if(file.blurred)return json({ok:true,existing:true,id:file.id});
     if(request.headers.get('Content-Type')!=='video/mp4')return json({error:'mp4_required'},415);
     const length=Number(request.headers.get('Content-Length'));
-    if(!length||length>LIMIT)return json({error:'video_size'},413);
+    if(!length||length>ARCHIVE_LIMIT)return json({error:'video_size'},413);
     const reader=request.body.getReader(),chunks=[];let size=0;
-    while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>LIMIT){await reader.cancel();return json({error:'video_size'},413);}chunks.push(value);}
+    while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>ARCHIVE_LIMIT){await reader.cancel();return json({error:'video_size'},413);}chunks.push(value);}
     if(size!==length)return json({error:'length_mismatch'},400);
     const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
     if(size<12||new TextDecoder().decode(bytes.subarray(4,8))!=='ftyp')return json({error:'invalid_mp4'},400);
@@ -302,9 +303,10 @@ export function createVideoMailBridge({verify, google, storeVideo, loadVideo, re
     if((pending.delivery==='single-email'||!sendMail) && await get(env,`file:${pending.id}:${part}`))return json(await finishSingle(env,pending,recipient));
     if(requireWomenBlur&&request.headers.get('X-News-Filter')!=='women-body-v1')return json({error:'filtered_video_required'},409);
     if(request.headers.get('Content-Type')!=='video/mp4')return json({error:'mp4_required'},415);
-    const length=Number(request.headers.get('Content-Length'));if(!length||length>LIMIT)return json({error:'video_size'},413);
+    const maxBytes=sendMail?LIMIT:ARCHIVE_LIMIT;
+    const length=Number(request.headers.get('Content-Length'));if(!length||length>maxBytes)return json({error:'video_size'},413);
     const reader=request.body.getReader();let size=0;const chunks=[];
-    while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>LIMIT){await reader.cancel();return json({error:'video_size'},413);}chunks.push(value);}
+    while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>maxBytes){await reader.cancel();return json({error:'video_size'},413);}chunks.push(value);}
     if(size!==length)return json({error:'length_mismatch'},400);
     const video=new Uint8Array(size);let offset=0;for(const chunk of chunks){video.set(chunk,offset);offset+=chunk.length;}
     if(size<12||new TextDecoder().decode(video.subarray(4,8))!=='ftyp')return json({error:'invalid_mp4'},400);

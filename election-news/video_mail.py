@@ -15,7 +15,8 @@ import urllib.parse
 from zoneinfo import ZoneInfo
 import collector as c
 
-LIMIT = 8 * 1024 * 1024
+LIMIT = 16 * 1024 * 1024
+LEGACY_LIMIT = 8 * 1024 * 1024
 BLUR_ENDPOINT = None
 
 
@@ -230,16 +231,36 @@ def recover_video(key, media, destination, deadline):
                 # A failed refresh must not discard the still usable original URL.
                 print('video_refresh_failed', c.source(article_url), c.error_code(refresh_error), flush=True)
 
-def split_digest(clips, folder):
-    # Keep each article as a separate attachment; split only long articles.
+def fit_archive_video(source, destination):
+    duration = probe(source)
+    if source.stat().st_size <= LIMIT:
+        subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(source),'-map','0:v:0','-map','0:a:0','-c','copy','-movflags','+faststart','-y',str(destination)],check=True,capture_output=True,timeout=180)
+    else:
+        # Reserve room for container overhead and preserve the entire duration.
+        for fraction in (.87, .70, .55):
+            total = int(LIMIT * 8 * fraction / duration / 1000)
+            audio = min(32, max(12, total // 4))
+            video = max(8, total-audio)
+            subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(source),'-map','0:v:0','-map','0:a:0','-c:v','libx264','-preset','veryfast','-b:v',f'{video}k','-maxrate',f'{video}k','-bufsize',f'{video*2}k','-c:a','aac','-b:a',f'{audio}k','-ac','1','-movflags','+faststart','-y',str(destination)],check=True,capture_output=True,timeout=1200)
+            if destination.stat().st_size <= LIMIT:break
+    if not 0 < destination.stat().st_size <= LIMIT or abs(probe(destination)-duration)>.3:
+        raise ValueError('whole_archive_video_invalid')
+
+
+def split_digest(clips, folder, legacy=False):
+    # New batches: one complete MP4 per clip. Old pending manifests retain their
+    # original segment layout so retries cannot overwrite a different file.
     for index, clip in enumerate(clips):
-        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(clip), '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy',
-                        '-f', 'segment', '-segment_time', '300', '-reset_timestamps', '1', '-segment_format_options', 'movflags=+faststart', '-y', str(folder / ('part-%03d-%%03d.mp4' % index))], check=True, capture_output=True, timeout=180)
+        if not legacy:
+            fit_archive_video(clip, folder / ('part-%03d-000.mp4' % index))
+        else:
+            subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(clip), '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy',
+                            '-f', 'segment', '-segment_time', '300', '-reset_timestamps', '1', '-segment_format_options', 'movflags=+faststart', '-y', str(folder / ('part-%03d-%%03d.mp4' % index))], check=True, capture_output=True, timeout=180)
     parts = sorted(folder.glob('part-*.mp4'))
     if not parts:
         raise ValueError('no_video_parts')
     for part in parts:
-        if not 0 < part.stat().st_size <= LIMIT:
+        if not 0 < part.stat().st_size <= (LEGACY_LIMIT if legacy else LIMIT):
             raise ValueError('video_part_too_large')
         probe(part)
     return parts
@@ -313,6 +334,10 @@ def postprocess_archive(mail, budget=900):
                 duration = probe(source)
                 analyze = frame_analyzer(mail)
                 retry_processing(lambda seconds: sanitize_video(source, output, analyze, deadline_seconds=seconds), total_seconds=min(remaining, 900))
+                if output.stat().st_size > LIMIT:
+                    compressed = output.with_suffix('.compressed.mp4')
+                    fit_archive_video(output, compressed)
+                    compressed.replace(output)
                 if abs(probe(output) - duration) > .3 or not 0 < output.stat().st_size <= LIMIT:
                     raise ValueError('post_blur_output_invalid')
                 result = c.worker(mail, route, output.read_bytes(), {'Content-Type': 'video/mp4', 'X-News-Filter': 'women-body-v1', 'X-Original-SHA256': item['rawHash']})
@@ -439,7 +464,7 @@ def main():
                 return
             print('no_new_videos', flush=True)
             return
-        parts = split_digest(clips, folder)
+        parts = split_digest(clips, folder, legacy=True) if pending and pending.get("parts", 0)>len(items) else split_digest(clips, folder)
         batch = c.worker(mail, '/news-video/start', json.dumps({'items': items, 'parts': len(parts), 'partTitles': part_titles(parts, items), 'partChannels': part_channels(parts, items), 'partItemIndices': [part_item_index(part, i, items) for i, part in enumerate(parts)]}, ensure_ascii=False).encode(), {'Content-Type': 'application/json'})
         result = {}
         for number, part in enumerate(parts, 1):
