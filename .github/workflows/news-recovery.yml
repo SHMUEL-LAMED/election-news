@@ -25,8 +25,7 @@ jobs:
             const {data} = await github.rest.actions.listWorkflowRuns({...repo,workflow_id,branch:'main',per_page:30});
             const runs = data.workflow_runs;
             const summary = [];
-            const kind = r => r.display_title === 'איסוף כתבות לשלוחה 1' ? 'collect' :
-              r.display_title === 'וידאו וארכיון דרייב' ? 'video' : null;
+            const kind = r => r.display_title === 'וידאו וארכיון דרייב' ? 'video' : null;
             const latest = {};
             for (const r of runs) if (kind(r) && !latest[kind(r)]) latest[kind(r)] = r;
             for (const [type,r] of Object.entries(latest)) {
@@ -37,9 +36,9 @@ jobs:
               }
               if (r.status === 'in_progress') {
                 const {data:jobs} = await github.rest.actions.listJobsForWorkflowRun({...repo,run_id:r.id,filter:'latest',per_page:100});
-                const target = jobs.jobs.find(j => j.name === (type === 'collect' ? 'collect' : 'video-mail') && j.status === 'in_progress');
+                const target = jobs.jobs.find(j => j.name === 'video-mail' && j.status === 'in_progress');
                 // Use job start, never queue age; allow the configured timeout plus grace.
-                if (target && age(target.started_at) > (type === 'collect' ? 35 : 150)) {
+                if (target && age(target.started_at) > 150) {
                   await github.rest.actions.cancelWorkflowRun({...repo,run_id:r.id});
                   summary.push(type + ': cancelled genuinely overdue run #' + r.run_number + '; next scheduled run will resume');
                   continue;

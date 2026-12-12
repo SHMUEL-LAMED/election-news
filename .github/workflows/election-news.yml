@@ -1,5 +1,5 @@
-name: סקרים וכתבות — שלוחה 1
-run-name: "${{ github.event_name == 'pull_request' && 'בדיקות קוד' || (inputs.blur_existing || (github.event_name == 'push' && contains(github.event.head_commit.message, '[blur-now]'))) && 'טשטוש קבצים קיימים' || (github.event.schedule == '1-56/5 * * * *' || github.event.schedule == '7 * * * *' || inputs.video_email || inputs.video_mail_check_only || inputs.blur_check_only || inputs.repair_archive || inputs.eretz_latest || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[video-now]') || contains(github.event.head_commit.message, '[eretz-now]')))) && 'וידאו וארכיון דרייב' || 'איסוף כתבות לשלוחה 1' }}"
+name: כתבות — דרייב
+run-name: "${{ github.event_name == 'pull_request' && 'בדיקות קוד' || (inputs.blur_existing || (github.event_name == 'push' && contains(github.event.head_commit.message, '[blur-now]'))) && 'טשטוש קבצים קיימים' || 'וידאו וארכיון דרייב' }}"
 on:
   workflow_dispatch:
     inputs:
@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       video_email:
-        description: 'שליחת כתבות חדשות בווידאו למייל מהשרת'
+        description: 'איסוף כתבות לדרייב'
         type: boolean
         default: false
       blur_check_only:
@@ -28,7 +28,6 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: '3-58/5 * * * *'
     - cron: '1-56/5 * * * *'
     - cron: '7 * * * *'
   push:
@@ -39,7 +38,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('election-news-pr-{0}', github.ref) || (inputs.blur_existing || (github.event_name == 'push' && contains(github.event.head_commit.message, '[blur-now]'))) && 'drive-blur-maintenance' || (github.event.schedule == '1-56/5 * * * *' || github.event.schedule == '7 * * * *' || inputs.video_email || inputs.video_mail_check_only || inputs.blur_check_only || inputs.repair_archive || (github.event_name == 'push' && contains(github.event.head_commit.message, '[video-now]')) || inputs.eretz_latest || (github.event_name == 'push' && contains(github.event.head_commit.message, '[eretz-now]'))) && 'election-news-video-mail' || 'election-news-collector' }}
+  group: ${{ github.event_name == 'pull_request' && format('election-news-pr-{0}', github.ref) || (inputs.blur_existing || (github.event_name == 'push' && contains(github.event.head_commit.message, '[blur-now]'))) && 'drive-blur-maintenance' || 'election-news-video-mail' }}
   cancel-in-progress: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[video-now]') }}
 jobs:
   test:
@@ -52,55 +51,9 @@ jobs:
           python-version: '3.12'
       - run: python -m unittest discover -s election-news -p 'test_*.py'
       - run: node --test election-news/*.test.mjs
-  collect:
-    needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event.schedule != '1-56/5 * * * *' && github.event.schedule != '7 * * * *' && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[video-now]')) && !inputs.eretz_latest && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[eretz-now]')) && !inputs.blur_existing && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[blur-now]')) && !inputs.video_email && !inputs.video_mail_check_only && !inputs.blur_check_only && !inputs.repair_archive
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - run: python -m pip install 'yt-dlp[default]==2026.12.6'
-      - name: מטמון כלי אודיו
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/election-audio-tools
-          key: election-audio-tools-${{ runner.os }}-${{ runner.arch }}-v1
-      - name: כלי אודיו
-        timeout-minutes: 7
-        run: |
-          tool_dir="$RUNNER_TEMP/election-audio-tools"
-          if [ -x "$tool_dir/ffmpeg" ] && [ -x "$tool_dir/ffprobe" ]; then
-            export PATH="$tool_dir:$PATH"
-            echo "$tool_dir" >> "$GITHUB_PATH"
-          fi
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            if ! timeout 150 sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg; then
-              mkdir -p "$tool_dir"
-              curl --fail --location --retry 1 --connect-timeout 10 --max-time 90 \
-                https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz \
-                -o "$RUNNER_TEMP/election-ffmpeg.tar.xz"
-              tar -xJf "$RUNNER_TEMP/election-ffmpeg.tar.xz" --strip-components=2 \
-                -C "$tool_dir" --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
-              export PATH="$tool_dir:$PATH"
-              echo "$tool_dir" >> "$GITHUB_PATH"
-            fi
-          fi
-          ffmpeg -version | head -n 1
-          ffprobe -version | head -n 1
-      - name: איסוף קובצי המקור והעלאה מאומתת לשלוחה
-        run: >-
-          python election-news/collector.py
-          --endpoint https://election-news-ivr.smwlyqswkwt232.workers.dev
-          --max-files 16 --deadline-seconds 540
   video-mail:
     needs: test
-    if: github.ref == 'refs/heads/main' && !inputs.blur_existing && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[blur-now]')) && (github.event.schedule == '1-56/5 * * * *' || github.event.schedule == '7 * * * *' || inputs.video_email || inputs.video_mail_check_only || inputs.blur_check_only || inputs.repair_archive || (github.event_name == 'push' && contains(github.event.head_commit.message, '[video-now]')) || inputs.eretz_latest || (github.event_name == 'push' && contains(github.event.head_commit.message, '[eretz-now]')))
+    if: github.ref == 'refs/heads/main' && !inputs.blur_existing && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[blur-now]')) && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:

@@ -291,12 +291,6 @@ export async function run(env,sourceId){
  }finally{await env.DB.prepare('UPDATE locks SET until=0 WHERE id=1 AND until=?').bind(now+600000).run();}
 }
 async function collectorRoute(request,env,path){
- if(path==='/collector/state'){
-  const delivery=await activeDeliveryHealth(env);
-  await env.DB.prepare("INSERT INTO sources(id,last_ok,error) VALUES('active-delivery',?,?) ON CONFLICT(id) DO UPDATE SET last_ok=excluded.last_ok,error=excluded.error").bind(delivery.ok?Date.now():null,delivery.ok?null:delivery.error).run();
-  if(!delivery.ok)return Response.json({error:delivery.error,line:ACTIVE_NEWS_LINE},{status:503});
- }
-
  if(path==='/collector/source'&&request.method==='GET'){
   let target;try{target=new URL(new URL(request.url).searchParams.get('url'));}catch{return Response.json({error:'invalid_source'},{status:400});}
   const sameSource=(s,host)=>host===s.host||host.endsWith('.'+s.host)||(s.id==='n12'&&['n12.co.il','www.n12.co.il'].includes(host));
@@ -330,36 +324,14 @@ async function collectorRoute(request,env,path){
   if(!isAppropriate(meta.title))return Response.json({error:'content_not_allowed'},{status:422});
   const source=sourceFor(meta.url);if(!source||typeof meta.title!=='string'||meta.title.length>500)return Response.json({error:'invalid_source'},{status:400});
   if(!freshPublication(meta.publishedAt))return Response.json({error:'stale_or_missing_publication_date'},{status:400});
-  const delivery=await activeDeliveryHealth(env);
-  await env.DB.prepare("INSERT INTO sources(id,last_ok,error) VALUES('active-delivery',?,?) ON CONFLICT(id) DO UPDATE SET last_ok=excluded.last_ok,error=excluded.error").bind(delivery.ok?Date.now():null,delivery.ok?null:delivery.error).run();
-  if(!delivery.ok)return Response.json({error:delivery.error,line:ACTIVE_NEWS_LINE},{status:503});
+  return Response.json({error:'phone_delivery_disabled'},{status:410});
 
-  const now=Date.now();const lease=await env.DB.prepare('UPDATE locks SET until=? WHERE id=1 AND until<?').bind(now+600000,now).run();if(!lease.meta.changes)return Response.json({error:'busy'},{status:409});
-  try{
-   await env.DB.prepare("INSERT OR IGNORE INTO items(url,source,title,status,created_at) VALUES(?,?,?,'processing',?)").bind(meta.url,source.id,meta.title,now).run();
-   const item=await env.DB.prepare('SELECT * FROM items WHERE url=?').bind(meta.url).first();if(item.status==='uploaded')return Response.json({ok:true,existing:true,file:item.file});
-   const blob=await bounded(request,limit);if(!blob.size)throw Error('empty_media');
-   const existing=await yemot(env,'GetIVR2Dir',{path:'ivr2:1'});const name=recordingName(meta.publishedAt,existing.files||[],item.file||String(item.id).padStart(6,'0')+'.wav');
-   let file=(existing.files||[]).find(f=>f.name===name&&Number(f.duration)>0);
-   if(!file){
-    await env.DB.prepare('UPDATE items SET file=? WHERE id=?').bind(name,item.id).run();
-    const form=new FormData();form.set('token',env.YEMOT_TOKEN);form.set('path','ivr2:1/'+name);form.set('convertAudio','1');form.set('fileUpload',blob,source.id+' - '+cleanSpokenTitle(meta.title).replace(/[\r\n/\\]/g,' ').slice(0,120)+'.mp3');
-    const r=await fetch('https://www.call2all.co.il/ym/api/UploadFile',{method:'POST',body:form,signal:AbortSignal.timeout(60000)});const j=await r.json();if(j.responseStatus!=='OK'||!Number(j.duration))throw Error('audio_conversion_unverified');
-    const verify=await yemot(env,'GetIVR2Dir',{path:'ivr2:1'});file=(verify.files||[]).find(f=>f.name===name&&Number(f.duration)>0);
-   }
-   if(!file)throw Error('upload_not_verified');
-   if(Number(meta.duration)>0&&Math.abs(Number(file.duration)-Number(meta.duration))>Math.max(2,Number(meta.duration)*0.02))throw Error('duration_mismatch');
-   await env.DB.prepare('INSERT INTO article_dates(url,published_at) VALUES(?,?) ON CONFLICT(url) DO UPDATE SET published_at=excluded.published_at').bind(meta.url,Date.parse(meta.publishedAt)).run();
-   await env.DB.prepare("UPDATE items SET status='uploaded',error=NULL,title=?,file=?,uploaded_at=? WHERE id=?").bind(cleanSpokenTitle(meta.title),name,Date.now(),item.id).run();
-   await syncIntros(env);
-   return Response.json({ok:true,file:name,duration:file.duration});
-  }catch(e){await env.DB.prepare("UPDATE items SET status='blocked',error=? WHERE url=? AND status!='uploaded'").bind(e.message,meta.url).run();return Response.json({error:e.message},{status:502});}finally{await env.DB.prepare('UPDATE locks SET until=0 WHERE id=1 AND until=?').bind(now+600000).run();}
  }
  return new Response('Not found',{status:404});
 }
 export function sourceFor(url){try{const u=safeURL(url);if(u.hostname==='www.youtube.com'&&u.pathname==='/watch'&&/^[A-Za-z0-9_-]{11}$/.test(u.searchParams.get('v')||'')&&u.searchParams.get('channel_id')==='UCvQmPpU20hw1Trss_CVwaew')return SOURCES.find(s=>s.id==='reshet');return SOURCES.find(s=>(u.hostname===s.host||u.hostname.endsWith('.'+s.host))&&s.article.test(u.pathname));}catch{return null;}}
-const originalNewsWorker = {
- async scheduled(event,env,ctx){ctx.waitUntil(run(env));},
+export default {
+
  async fetch(request,env,ctx){
   const u=new URL(request.url);
   if(env.SOURCE_HOOK_TOKEN&&u.pathname==='/source-hook/'+env.SOURCE_HOOK_TOKEN){
@@ -369,12 +341,8 @@ const originalNewsWorker = {
   const bearer=request.headers.get('Authorization')?.replace(/^Bearer /,'')||'';const isAdmin=bearer===env.ADMIN_TOKEN;
   if(u.pathname.startsWith('/collector/')){if(!isAdmin){try{await verifyCollectorToken(bearer,env,u.origin);}catch{return new Response('Unauthorized',{status:401});}}return collectorRoute(request,env,u.pathname);}
   if(!isAdmin)return new Response('Unauthorized',{status:401});
-  if(u.pathname==='/sync-intros'&&request.method==='POST')return Response.json(await syncIntros(env));
-  if(u.pathname==='/run'&&request.method==='POST')return Response.json(await run(env,u.searchParams.get('source')));
-  if(u.pathname==='/enqueue'&&request.method==='POST'){
-   const b=await request.json();const source=SOURCES.find(s=>{try{const u=safeURL(b.url);return(u.hostname===s.host||u.hostname.endsWith('.'+s.host))&&s.article.test(u.pathname);}catch{return false;}});if(!source)return Response.json({error:'unsupported_source'},{status:400});
-   await env.DB.prepare("INSERT OR IGNORE INTO items(url,source,title,status,created_at) VALUES(?,?,?,'queued',?)").bind(b.url,source.id,'בחירות',Date.now()).run();return Response.json({ok:true});
-  }
+  if(['/sync-intros','/run','/enqueue','/active/status','/active/recover'].includes(u.pathname))
+   return Response.json({error:'phone_delivery_disabled'},{status:410});
   if(u.pathname==='/diagnose'){
    const urls=['https://13tv.co.il/tags/survey/','https://13tv.co.il/news/politics/','https://mobile.mako.co.il/news-israel-elections','https://www.mako.co.il/news-politics','https://www.13tv.co.il/tags/survey/','https://www.c14.co.il/','https://www.kan.org.il/content/kan-news/politic/'];
    const results=[];for(const url of urls){try{const r=await get(url);const html=await r.text();results.push({url,status:r.status,title:articleTitle(html,'none'),bytes:html.length});}catch(e){results.push({url,error:e.message});}}return Response.json(results);
@@ -383,59 +351,3 @@ const originalNewsWorker = {
   return new Response('Not found',{status:404});
  }
 };
-
-
-const ACTIVE_NEWS_LINE='0779710785';
-async function activeDeliveryHealth(env) {
- try {
-  const session=await yemot(env,'GetSession',{});
-  return session.username===ACTIVE_NEWS_LINE?{ok:true,line:ACTIVE_NEWS_LINE}:{ok:false,line:ACTIVE_NEWS_LINE,error:'active_line_identity_mismatch'};
- } catch{return {ok:false,line:ACTIVE_NEWS_LINE,error:'active_yemot_credentials_invalid'};}
-}
-async function activeNewsRecovery(env) {
- const delivery=await activeDeliveryHealth(env);
- await env.DB.prepare("INSERT INTO sources(id,last_ok,error) VALUES('active-delivery',?,?) ON CONFLICT(id) DO UPDATE SET last_ok=excluded.last_ok,error=excluded.error").bind(delivery.ok?Date.now():null,delivery.ok?null:delivery.error).run();
- if(!delivery.ok)return {delivery};
- const dir=await yemot(env,'GetIVR2Dir',{path:'ivr2:1'});
- if(dir.extIni?.type!=='playfile')throw Error('active_news_folder_not_playfile');
- const rows=await env.DB.prepare("SELECT i.id,i.file,i.status,i.attempts FROM items i LEFT JOIN article_dates d ON d.url=i.url WHERE (d.published_at>=? OR (d.published_at IS NULL AND i.created_at>=?)) AND (i.status='uploaded' OR i.error LIKE 'yemot_%' OR i.error LIKE '%upload%' OR i.error='not_election_article')").bind(Date.now()-7*86400000,Date.now()-7*86400000).all();
- const present=new Set((dir.files||[]).filter(f=>Number(f.duration)>0&&Number(f.size)>0).map(f=>f.name));
- const retry=rows.results.filter(x=>x.status==='uploaded'?!present.has(x.file):Number(x.attempts||0)<3);
- if(retry.length)await env.DB.batch(retry.map(x=>env.DB.prepare("UPDATE items SET status='queued',error=NULL,attempts=CASE WHEN status='uploaded' THEN 0 ELSE attempts END WHERE id=?").bind(x.id)));
- const repaired=await env.DB.prepare("SELECT last_ok FROM sources WHERE id='active-folder-repair-v2'").first();
- if(!repaired) {
-  const backup='_before_news_repair_'+Date.now();await yemot(env,'UpdateExtension',{path:'ivr2:'+backup});
-  await yemot(env,'FileAction',{action:'copy',what0:'ivr2:1',what1:'ivr2:2',target:'ivr2:'+backup});
-  await yemot(env,'UpdateExtension',{path:'ivr2:1',type:'playfile',title:'כתבות ראיונות תוכניות וסקרים',play_type:'normal',say_title_voice:'yes',playfile_end_goto:'/'});
-  await yemot(env,'UpdateExtension',{path:'ivr2:2',type:'playfile',title:'סקרים ומדגמים',play_type:'normal',say_title_voice:'yes',playfile_end_goto:'/'});
-  await env.DB.prepare("INSERT INTO sources(id,last_ok,error) VALUES('active-folder-repair-v2',?,NULL)").bind(Date.now()).run();
- }
- return {delivery,requeued:retry.length};
-}
-async function activeNewsTick(env,source) {
- const recovery=await activeNewsRecovery(env);
- if(!recovery.delivery.ok)return recovery;
- const result=await run(env,source);
- await syncIntros(env);
- return {...recovery,...result};
-}
-const activeNewsWorker={
- async scheduled(event,env,ctx){ctx.waitUntil(activeNewsTick(env).catch(e=>console.error('active_news_tick',e.message)));},
- async fetch(request,env,ctx){
-  const u=new URL(request.url);
-  if(u.pathname==='/active/status'||u.pathname==='/active/recover') {
-   const token=request.headers.get('Authorization')?.replace(/^Bearer /,'');
-   if(!token||!((env.ADMIN_TOKEN&&token===env.ADMIN_TOKEN)||(env.YEMOT_TOKEN&&token===env.YEMOT_TOKEN)))return new Response('Unauthorized',{status:401});
-   if(u.pathname.endsWith('/recover')) {
-    if(request.method!=='POST')return new Response('Method not allowed',{status:405});
-    const result=await activeNewsTick(env,u.searchParams.get('source'));
-    return Response.json(result,{status:result.delivery.ok?200:503});
-   }
-   return Response.json({delivery:await activeDeliveryHealth(env),sources:(await env.DB.prepare('SELECT * FROM sources').all()).results});
-  }
-  // All existing collector, source-hook and administrative routes now use only
-  // the owner-selected active line.
-  return originalNewsWorker.fetch(request,env,ctx);
- }
-};
-export default activeNewsWorker;
