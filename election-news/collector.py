@@ -166,6 +166,7 @@ def collection_failed(count,reports):
 def fair_candidates(candidates):
     groups={}
     for url in candidates:groups.setdefault(source(url),[]).append(url)
+    groups=dict(sorted(groups.items(),key=lambda pair: (pair[0]!='i24',)))
     for index in range(max((len(g) for g in groups.values()),default=0)):
         for group in groups.values():
             if index<len(group):yield group[index]
@@ -423,23 +424,51 @@ def discover(video_only=False):
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         for found in pool.map(scan_listing,listing_urls):
             for link,title in found:add(link,title)
-    reshet_ok=False
-    for path in ['/news/','/news/politics/politics/','/tags/survey/']:
+    # Start the independent publisher requests together. Slow or failing news-13
+    # requests must not consume the entire discovery budget before other sources.
+    def reshet_listing(path):
         try:
-            data=reshet_data('https://13tv.co.il'+path);reshet_ok=True
+            return reshet_data('https://13tv.co.il'+path)
+        except Exception as error:
+            print('source_failed','reshet',error_code(error),flush=True)
+            return None
+    def i24_listing(cat):
+        try:
+            return get_json('https://api.i24news.tv/v2/he/contents?'+urllib.parse.urlencode({**({'category':cat} if cat is not None else {}),'page':1,'limit':12,'countable':1,'inSlider':0,'sort':'-sortDate'}))
+        except Exception as error:
+            print('source_failed','i24',error_code(error),flush=True)
+            return []
+    reshet_ok=False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
+        israel_future=pool.submit(israel_reshet_catalog)
+        reshet_jobs=[pool.submit(reshet_listing,path) for path in ['/news/','/news/politics/politics/','/tags/survey/']]
+        i24_jobs=[pool.submit(i24_listing,cat) for cat in [None,483,487]]
+        for job in i24_jobs:
+            items=job.result()
+            if not isinstance(items,list):
+                print('source_failed','i24','invalid_listing_shape',flush=True);continue
+            for item in items:
+                if isinstance(item,dict) and recent(item.get('publishedAt')) and not item.get('premium') and item.get('frontendUrl'):
+                    add(item['frontendUrl'],item.get('title',''))
+        for job in reshet_jobs:
+            data=job.result()
+            if not data:continue
+            reshet_ok=True
             for item in walk(data.get('Content',{})):
                 if item.get('link') and item.get('title') and recent(item.get('publishDate')):
-                    link=urllib.parse.urljoin('https://13tv.co.il',item['link']);add(link,str(item['title'])+' '+str(item.get('secondaryTitle') or ''))
-                    if source(link)=='reshet' and canonical(link) in candidates:RESHET_ITEMS[canonical(link)]=item
-        except Exception as e:print('source_failed','reshet',error_code(e),flush=True)
-    try:
-        israeli_items = israel_reshet_catalog()
-        for url, item in israeli_items.items():
-            add(url,item['title'])
-            RESHET_ITEMS.setdefault(url,item)
-        print('israel_reshet_catalog',len(israeli_items),flush=True)
-    except Exception as error:
-        print('source_failed','reshet_israel',error_code(error),flush=True)
+                    link=urllib.parse.urljoin('https://13tv.co.il',item['link'])
+                    if source(link)!='reshet':continue
+                    add(link,str(item['title'])+' '+str(item.get('secondaryTitle') or ''))
+                    if canonical(link) in candidates:RESHET_ITEMS[canonical(link)]=item
+        try:
+            israeli_items=israel_future.result()
+            for url,item in israeli_items.items():
+                add(url,item['title'])
+                RESHET_ITEMS.setdefault(url,item)
+            reshet_ok=reshet_ok or bool(israeli_items)
+            print('israel_reshet_catalog',len(israeli_items),flush=True)
+        except Exception as error:
+            print('source_failed','reshet_israel',error_code(error),flush=True)
     if not reshet_ok:
         catalog=Path(__file__).with_name('reshet-seed.json')
         if catalog.exists():
@@ -450,11 +479,6 @@ def discover(video_only=False):
         for channel in YOUTUBE_CHANNELS:
             try:candidates.update(official_youtube(channel))
             except Exception as error:print('source_failed','reshet_youtube',error_code(error),flush=True)
-    for cat in [None,483,487]:
-        try:
-            for item in get_json('https://api.i24news.tv/v2/he/contents?'+urllib.parse.urlencode({**({'category':cat} if cat is not None else {}),'page':1,'limit':12,'countable':1,'inSlider':0,'sort':'-sortDate'})):
-                if recent(item.get('publishedAt')):add(item['frontendUrl'],item.get('title','')+' בחירות')
-        except Exception as e:print('source_failed','i24',error_code(e),flush=True)
     if video_only:candidates.update(discover_extra_video_sources())
     return candidates
 
@@ -617,7 +641,11 @@ def main():
     global ENDPOINT
     endpoint=args.endpoint.rstrip('/');ENDPOINT=endpoint;start=time.monotonic();state=worker(endpoint,'/collector/state');uploaded=set(state['uploaded']);seen=set(state['seen']);RESHET_ITEMS.update(state.get('reshet_items',{}));candidates=discover()
     for url in state['todo']:
-        try:candidates.setdefault(canonical(url),'')
+        try:
+            key=canonical(url)
+            cached=RESHET_ITEMS.get(key)
+            if cached and cached.get('publishDate') and not recent(cached['publishDate']):continue
+            candidates.setdefault(key,'')
         except ValueError:pass
     count=0;reports=[];failures={}
     with tempfile.TemporaryDirectory() as folder:
