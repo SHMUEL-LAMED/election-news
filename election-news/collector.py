@@ -609,6 +609,9 @@ def worker(endpoint,path,body=None,headers=None):
         print('worker_request_failed','/'.join(path.split('/')[:3]),error.code,detail,flush=True)
         raise
 
+def failure_bucket(url):
+    return 'reshet_youtube' if urllib.parse.urlsplit(url).hostname=='www.youtube.com' else source(url)
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--endpoint',required=True);parser.add_argument('--max-files',type=int,default=16);parser.add_argument('--deadline-seconds',type=int,default=540);parser.add_argument('--dry-run',action='store_true');args=parser.parse_args()
     global ENDPOINT
@@ -619,7 +622,7 @@ def main():
     count=0;reports=[];failures={}
     with tempfile.TemporaryDirectory() as folder:
         for url in fair_candidates(candidates):
-            if failures.get(source(url),0)>=4:continue
+            if failures.get(failure_bucket(url),0)>=4:continue
             if time.monotonic()-start>args.deadline_seconds or count>=args.max_files:break
             if url in seen or (source(url)=='reshet' and url in uploaded):continue
             try:
@@ -629,6 +632,7 @@ def main():
                 for index,clip in enumerate(media):
                     key=url+('#media='+str(index) if index else '')
                     if key in uploaded:continue
+                    if failures.get(failure_bucket(url),0)>=4:break
                     if count>=args.max_files or time.monotonic()-start>args.deadline_seconds:break
                     if not clip:
                         reports.append({'url':key,'status':'blocked','error':'source_clip_unavailable'})
@@ -648,10 +652,14 @@ def main():
                     except Exception as error:
                         code='content_not_allowed' if isinstance(error,urllib.error.HTTPError) and error.code==422 else error_code(error)
                         reports.append({'url':key,'status':'blocked','error':code})
+                        if code != 'content_not_allowed':
+                            bucket=failure_bucket(url);failures[bucket]=failures.get(bucket,0)+1
                         print('clip_failed',source(url),code,canonical(url),index,flush=True)
             except Exception as e:
-                failures[source(url)]=failures.get(source(url),0)+1
-                reports.append({'url':url,'status':'blocked','error':error_code(e)});print('article_failed',source(url),error_code(e),canonical(url),flush=True)
+                code=error_code(e)
+                if code not in ('stale_or_missing_publication_date','not_election_article','not_public_or_old','content_not_allowed'):
+                    bucket=failure_bucket(url);failures[bucket]=failures.get(bucket,0)+1
+                reports.append({'url':url,'status':'blocked','error':code});print('article_failed',source(url),error_code(e),canonical(url),flush=True)
     if reports and not args.dry_run:worker(endpoint,'/collector/report',json.dumps({'items':reports[:100]}).encode(),{'Content-Type':'application/json'})
     print('complete',count,'uploads',len(reports),'reports',flush=True)
     if collection_failed(count,reports):raise SystemExit('collection_failed: no uploads and unresolved media/source errors; see article_failed records')
