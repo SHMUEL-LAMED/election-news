@@ -81,6 +81,16 @@ def frame_analyzer(endpoint):
     return LOCAL_ANALYZER
 
 
+# Clips longer than this cannot be blurred within one clip's budget (measured: about
+# 1.4 seconds of work per second of video), so they are rejected before the long analysis.
+MAX_BLUR_SECONDS = 1800
+
+
+def retryable_processing_error(error):
+    text = str(error)
+    return not ('budget_exceeded' in text or 'too_long' in text)
+
+
 def retry_processing(operation, attempts=3, total_seconds=1500):
     deadline = time.monotonic() + total_seconds
     for attempt in range(1, attempts + 1):
@@ -90,6 +100,10 @@ def retry_processing(operation, attempts=3, total_seconds=1500):
         try:
             return operation(remaining)
         except Exception as error:
+            # Running out of time or a clip that is too long cannot succeed on a second try;
+            # retrying only burns the time left for the other clips of this run.
+            if not retryable_processing_error(error):
+                raise
             delay = (30, 60)[min(attempt - 1, 1)] if "blur_provider_429" in str(error) else (2, 5)[min(attempt - 1, 1)]
             if attempt == attempts or deadline - time.monotonic() <= delay:
                 raise
@@ -188,6 +202,8 @@ def make_video(url, destination, deadline=None):
                        check=True, capture_output=True, timeout=budget(1200))
         duration = probe(destination)
         if blur:
+            if duration > MAX_BLUR_SECONDS:
+                raise ValueError('clip_too_long_for_blur')
             if not BLUR_ENDPOINT and not local_engine():
                 raise ValueError('blur_service_missing')
             from women_blur import sanitize_video
