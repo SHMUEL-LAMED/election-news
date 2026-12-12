@@ -238,3 +238,12 @@ test('resumable archive uploads a large filtered MP4 as one Drive file',async()=
  assert.equal(JSON.parse(s.values.get('news-video:file:'+b.id+':1')).id,'one-file');
  assert.equal(JSON.parse(s.values.get('news-video:state')).sent.length,1);
 });
+
+test('state identifies archived parts so a restarted collector need not download them again',async()=>{
+ const s=setup(false);
+ const items=[s.item,{...s.item,id:s.item.id+'#media=1'}];
+ const b=await(await s.route(s.request('/news-video/start',JSON.stringify({items,parts:2,partItemIndices:[0,1]})),s.env)).json();
+ await upload(s,b,1);
+ const state=await(await s.route(s.request('/news-video/state'),s.env)).json();
+ assert.deepEqual(state.pending.stagedParts,[1]);
+});

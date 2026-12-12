@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Hourly MP4 digest. Runs on GitHub's server; Google credentials stay in Cloudflare."""
 import argparse
+import concurrent.futures
+import threading
 import datetime as dt
 import hashlib
 import json
@@ -58,6 +60,7 @@ def cached_analyzer(endpoint):
 
 
 LOCAL_ANALYZER = None
+ANALYSIS_LOCK = threading.Lock()
 
 
 def local_engine():
@@ -189,15 +192,16 @@ def make_video(url, destination, deadline=None):
                 raise ValueError('blur_service_missing')
             from women_blur import sanitize_video
             filtered = destination.with_suffix('.filtered.mp4')
-            analyze = frame_analyzer(BLUR_ENDPOINT)
             def process(remaining):
+                analyze = frame_analyzer(BLUR_ENDPOINT)
                 sanitize_video(destination, filtered, analyze, deadline_seconds=remaining, analysis_source=detail)
                 if hasattr(analyze, 'stats'):
                     print('local_blur_totals', json.dumps(analyze.stats), flush=True)
                 if abs(probe(filtered)-duration) > .3:
                     raise ValueError('blur_duration_mismatch')
                 filtered.replace(destination)
-            retry_processing(process, total_seconds=budget(2700))
+            with ANALYSIS_LOCK:
+                retry_processing(process, total_seconds=budget(2700))
         return duration
     finally:
         if downloaded:
@@ -266,7 +270,7 @@ def part_item_index(part, number, items):
     return index
 
 
-CHANNEL_FOLDERS = {'kan': 'כאן 11', 'n12': 'חדשות 12', 'reshet': 'חדשות 13', 'c14': 'ערוץ 14', 'i24': 'i24NEWS'}
+CHANNEL_FOLDERS = {'kan': 'כאן 11', 'n12': 'חדשות 12', 'reshet': 'חדשות 13', 'c14': 'ערוץ 14', 'i24': 'i24NEWS', 'ynet': 'ynet', 'kikar': 'כיכר השבת', 'inn': 'ערוץ 7'}
 
 
 def part_channels(parts, items):
@@ -410,9 +414,12 @@ def main():
     # Recover earlier mailed videos before contacting publishers again.
     cursor = ''
     for _ in range(40):
-        archived = c.worker(mail, '/news-video/backfill', json.dumps({'pageToken': cursor}).encode(), {'Content-Type': 'application/json'})
-        if not archived.get('ok'):
-            raise ValueError('drive_backfill_not_confirmed')
+        try:
+            archived = c.worker(mail, '/news-video/backfill', json.dumps({'pageToken': cursor}).encode(), {'Content-Type': 'application/json'})
+            if not archived.get('ok'):raise ValueError('drive_backfill_not_confirmed')
+        except Exception as error:
+            print('::warning::archive_backfill_deferred',c.error_code(error),flush=True)
+            break
         print('drive_backfill', archived.get('archived', 0), 'files', flush=True)
         if not archived.get('more'):
             break
@@ -424,6 +431,10 @@ def main():
         candidates = {x['id'].split('#')[0]: x['title'] for x in pending['items']}
         pinned = {x['id']: (i, x) for i, x in enumerate(pending['items'])}
         required = set(pinned)
+        resume_whole = pending.get('parts') == len(pending['items']) and pending.get('partItemIndices',list(range(len(pending['items'])))) == list(range(len(pending['items'])))
+        if resume_whole:
+            staged=set(pending.get('stagedParts',[]))|set(pending.get('sent',[]))
+            required={key for key,(index,_) in pinned.items() if index+1 not in staged}
         # discover() is skipped here, so restore the pinned YouTube feed entries from the batch itself.
         for x in pending['items']:
             if urllib.parse.urlsplit(x['id']).hostname == 'www.youtube.com' and c.source(x['id']):
@@ -432,8 +443,9 @@ def main():
     else:
         news = c.worker(endpoint, '/collector/state')
         c.RESHET_ITEMS.update(news.get('reshet_items', {}))
-        candidates = c.discover()
+        candidates = c.discover(video_only=True)
         required = None
+        resume_whole = False
     sent = {x['id'] for x in state.get('sent', [])}
     items, clips, failures = [], [], 0
     source_failures = {}
@@ -441,42 +453,51 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         # Resolve metadata first. Downloads run in original chronological order.
-        resolved = []
-        for url in c.fair_candidates(candidates):
-            if time.monotonic() - start > 1800:
-                break
-            if source_failures.get(c.source(url), 0) >= 4:
-                continue
-            try:
-                title, media = c.article(url)
-                date = c.PUBLICATION_DATES[c.canonical(url)]
-                if not pending and not eligible(date, state):
-                    continue
-                for index, video in enumerate(media):
-                    key = url + ('#media=' + str(index) if index else '')
-                    if key in sent or (required is not None and key not in required):
-                        continue
-                    if video:
-                        resolved.append((date, key, title, video))
-            except Exception as error:
-                failures += 1
-                kind = c.source(url)
-                source_failures[kind] = source_failures.get(kind, 0) + 1
-                print('video_source_failed', c.source(url), c.error_code(error), flush=True)
+        # Independent publishers cannot block each other. One queue per source
+        # preserves the failure limit and keeps shared publisher metadata ordered.
+        groups={}
+        for url in c.fair_candidates(candidates):groups.setdefault(c.source(url),[]).append(url)
+        def resolve_source(entry):
+            kind,urls=entry;found=[];failed=0
+            for url in urls:
+                if time.monotonic()-start>1800 or failed>=4:break
+                try:
+                    title,media=c.article(url)
+                    if not c.appropriate(title):continue
+                    date=c.PUBLICATION_DATES[c.canonical(url)]
+                    if not pending and not eligible(date,state):continue
+                    for index,video in enumerate(media):
+                        key=url+('#media='+str(index) if index else '')
+                        if video and key not in sent and (required is None or key in required):
+                            found.append((date,key,title,video))
+                except Exception as error:
+                    failed+=1
+                    print('video_source_failed',kind,c.error_code(error),flush=True)
+            return kind,found,failed
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results=list(pool.map(resolve_source,groups.items()))
+        resolved=[]
+        for kind,found,failed in results:
+            resolved.extend(found);source_failures[kind]=failed;failures+=failed
         order = (lambda x: pinned[x[1]][0]) if pending else (lambda x: (c.publication_time(x[0]), x[1]))
-        for date, key, title, video in sorted(resolved, key=order):
-            if time.monotonic() - start > 5400:
-                break
+        def download(entry):
+            index,(date,key,title,video)=entry
+            if time.monotonic()-start>5400:return None
+            path=folder/('clip-%03d.mp4'%index)
             try:
-                path = folder / ('clip-%03d.mp4' % len(clips))
-                duration = recover_video(key, video, path, deadline=start + 6000)
-                clips.append(path)
-                items.append(pinned[key][1] if pending else {'id': key, 'title': title[:600], 'publishedAt': date})
-                print('video_ready', c.source(key), round(duration), flush=True)
+                duration=recover_video(key,video,path,deadline=start+6000)
+                print('video_ready',c.source(key),round(duration),flush=True)
+                return path,pinned[key][1] if pending else {'id':key,'title':title[:600],'publishedAt':date}
             except Exception as error:
-                failures += 1
-                print('video_download_failed', c.source(key), c.error_code(error), flush=True)
-        if pending and {x['id'] for x in items} != required:
+                print('video_download_failed',c.source(key),c.error_code(error),flush=True)
+                return None
+        # Two downloads can overlap; the shared local analysis engine remains serialized.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            for result in pool.map(download,enumerate(sorted(resolved,key=order))):
+                if result is None:failures+=1
+                else:
+                    path,item=result;clips.append(path);items.append(item)
+        if pending and not resume_whole and {x['id'] for x in items} != required:
             raise SystemExit('pending_digest_incomplete: retry retained batch on next run')
         if not clips:
             if os.environ.get('POST_BLUR') == '1':
@@ -490,10 +511,21 @@ def main():
                 return
             print('no_new_videos', flush=True)
             return
-        parts = split_digest(clips, folder, legacy=True) if pending and pending.get("parts", 0)>len(items) else split_digest(clips, folder)
-        batch = c.worker(mail, '/news-video/start', json.dumps({'items': items, 'parts': len(parts), 'partTitles': part_titles(parts, items), 'partChannels': part_channels(parts, items), 'partItemIndices': [part_item_index(part, i, items) for i, part in enumerate(parts)]}, ensure_ascii=False).encode(), {'Content-Type': 'application/json'})
+        if resume_whole:
+            batch=pending
+            numbered=[]
+            for clip,item in zip(clips,items):
+                index=pinned[item['id']][0]
+                path=folder/('part-%03d-000.mp4'%index)
+                fit_archive_video(clip,path)
+                numbered.append((index+1,path))
+            parts=[p for _,p in numbered]
+        else:
+            parts = split_digest(clips, folder, legacy=True) if pending and pending.get("parts", 0)>len(items) else split_digest(clips, folder)
+            batch = c.worker(mail, '/news-video/start', json.dumps({'items': items, 'parts': len(parts), 'partTitles': part_titles(parts, items), 'partChannels': part_channels(parts, items), 'partItemIndices': [part_item_index(part, i, items) for i, part in enumerate(parts)]}, ensure_ascii=False).encode(), {'Content-Type': 'application/json'})
+            numbered=list(enumerate(parts,1))
         result = {}
-        for number, part in enumerate(parts, 1):
+        for number, part in numbered:
             if number in batch.get('sent', []):
                 continue
             # Transport retries use a stable MIME Message-ID and server receipts.
@@ -504,10 +536,12 @@ def main():
                         raise ValueError('email_not_confirmed')
                     print('video_archived' if result.get('archived') else ('video_emailed' if result.get('gmailId') else 'video_staged'), number, len(parts), result.get('gmailId', ''), flush=True)
                     break
-                except (urllib.error.URLError, TimeoutError):
+                except Exception as error:
                     if attempt == 2:
-                        raise
-                    time.sleep(5)
+                        failures+=1
+                        print('::warning::archive_upload_deferred',number,c.error_code(error),flush=True)
+                        break
+                    time.sleep(5 if attempt==0 else 15)
         # The server reads its own records back with up to a minute's delay, so the last part can
         # be answered "staged" although every file is stored. Asking again settles the batch now
         # instead of leaving it for a later run, which would need every source to be reachable again.
@@ -515,7 +549,7 @@ def main():
             if not parts or not result.get('staged'):
                 break
             time.sleep(65)
-            result = upload_archive(mail, batch, len(parts), parts[-1])
+            result = upload_archive(mail, batch, numbered[-1][0], parts[-1])
             print('video_archived' if result.get('archived') else 'video_staged', len(parts), len(parts), flush=True)
         if os.environ.get('POST_BLUR') == '1':
             postprocess_archive(mail)

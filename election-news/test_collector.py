@@ -119,3 +119,12 @@ class DashTests(unittest.TestCase):
         self.assertEqual(collector.select_playback(ctx),['https://cdn.example/a.mpd'])
         ctx['sources'][1]['drm']=[{'scheme':'widevine'}]
         self.assertEqual(collector.select_playback(ctx),['https://cdn.example/a.m3u8'])
+
+class ExtraPublisherTests(unittest.TestCase):
+    def test_new_publishers_only_accept_article_owned_video(self):
+        now=collector.dt.datetime.now(collector.dt.timezone.utc).isoformat()
+        graph={'@graph':[{'@type':'NewsArticle','headline':'דיון בכנסת','datePublished':now,'video':{'@id':'#video'}},{'@type':'VideoObject','@id':'#video','contentUrl':'https://cdn.example/clip.mp4'},{'@type':'VideoObject','@id':'#other','contentUrl':'https://cdn.example/wrong.mp4'}]}
+        page='<script type="application/ld+json">'+collector.json.dumps(graph)+'</script>'
+        for url in ['https://www.ynet.co.il/news/article/abc','https://www.kikar.co.il/political-news/abc','https://www.inn.co.il/news/12345']:
+            with patch.object(collector,'fetch',return_value=page.encode()):
+                self.assertEqual(collector.article(url),('דיון בכנסת',['https://cdn.example/clip.mp4']))

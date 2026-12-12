@@ -4,7 +4,7 @@ const LIMIT = 8 * 1024 * 1024;
 const ARCHIVE_LIMIT = 16 * 1024 * 1024;
 const PENDING_TTL = 86400000;
 const INTENT_GRACE = 30 * 60000;
-const HOSTS = ['mako.co.il','n12.co.il','13tv.co.il','c14.co.il','i24news.tv','kan.org.il','youtube.com'];
+const HOSTS = ['mako.co.il','n12.co.il','13tv.co.il','c14.co.il','i24news.tv','kan.org.il','youtube.com','ynet.co.il','kikar.co.il','inn.co.il'];
 const enc = new TextEncoder();
 const b64 = bytes => { let out=''; for(let i=0;i<bytes.length;i+=8192)out+=String.fromCharCode(...bytes.subarray(i,i+8192)); return btoa(out); };
 const utf64 = s => b64(enc.encode(s));
@@ -271,6 +271,14 @@ export function createVideoMailBridge({verify, google, storeVideo, beginVideo, w
      const receipts=await Promise.all(Array.from({length:pending.parts},(_,i)=>get(env,`receipt:${pending.id}:${i+1}`)));
      if(receipts.every(x=>x?.gmailId)){await recordPart(env,pending,1,receipts[0].gmailId);state=await get(env,'state',state);pending=null;}
      else if(Date.now()-Number(pending.createdAt||0)>PENDING_TTL){await put(env,'pending-expired:'+pending.id,pending);await env.KV.delete('news-video:pending');pending=null;}
+    }
+    if(pending&&!sendMail){
+     const staged=await Promise.all(Array.from({length:pending.parts},async(_,i)=>Boolean(await get(env,'file:'+pending.id+':'+(i+1)))));
+     pending={...pending,stagedParts:staged.flatMap((yes,i)=>yes?[i+1]:[])};
+     if(staged.every(Boolean)){
+      await finishSingle(env,pending,recipient);
+      state=await get(env,'state',state);pending=null;
+     }
     }
     return json({...state,pending,recipient,requireWomenBlur});
    }

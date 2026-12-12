@@ -8,7 +8,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-HOSTS={'mako.co.il':'n12','n12.co.il':'n12','13tv.co.il':'reshet','kan.org.il':'kan','c14.co.il':'c14','i24news.tv':'i24'}
+HOSTS={'mako.co.il':'n12','n12.co.il':'n12','13tv.co.il':'reshet','kan.org.il':'kan','c14.co.il':'c14','i24news.tv':'i24','ynet.co.il':'ynet','kikar.co.il':'kikar','inn.co.il':'inn'}
 PUBLIC_CACHE={}
 ENDPOINT=None
 RESHET_ITEMS={}
@@ -100,7 +100,7 @@ def fetch(url,headers=None,data=None,timeout=30):
         if data is None and source(url) and source_failure(body):raise ValueError('source_access_error')
         return body
     except (urllib.error.URLError,TimeoutError,ValueError):
-        if not ENDPOINT or data is not None or not source(url):raise
+        if not ENDPOINT or data is not None or not source(url) or source(url) in ('ynet','kikar','inn'):raise
         # A second network location reads only the allowlisted official source.
         body=direct_fetch(ENDPOINT+'/collector/source?'+urllib.parse.urlencode({'url':url}),
                           {'Authorization':'Bearer '+authorization(ENDPOINT)},timeout=timeout)
@@ -226,6 +226,9 @@ def article_metadata(page,kind):
     # Media must belong to the selected article, not another JSON-LD item
     # (recommendations, live players or embedded unrelated stories).
     owned=list(walk(news.get('video', [])))+list(walk(news.get('audio', [])))
+    # A JSON-LD graph may reference its own player by ID instead of nesting it.
+    ids={x.get('@id') for x in owned if isinstance(x.get('@id'),str)}
+    owned.extend(x for x in objects if x not in owned and x.get('@id') in ids and x.get('@type') in ('VideoObject','AudioObject'))
     return title,date,owned,page_data
 
 def article_page(url,kind):
@@ -336,7 +339,29 @@ def official_youtube(channel):
         YOUTUBE_ITEMS[url]=title;PUBLICATION_DATES[url]=entry.findtext('atom:published',namespaces=ns);results[url]=title
     return results
 
-def discover():
+EXTRA_VIDEO_LISTINGS = {
+    'ynet': ('https://www.ynet.co.il/news/category/317', r'/news/article/[A-Za-z0-9_-]+/?$'),
+    'kikar': ('https://www.kikar.co.il/political-news', r'/(?:political-news|haredim-news|israel-news)/[A-Za-z0-9_-]+/?$'),
+    'inn': ('https://www.inn.co.il/section/08', r'/news/\d+/?$'),
+}
+
+def discover_extra_video_sources():
+    def scan(entry):
+        kind,(listing,pattern)=entry
+        found={}
+        try:
+            parser=Links(listing);parser.feed(fetch(listing).decode())
+            for url,title in parser.links:
+                if source(url)==kind and re.search(pattern,urllib.parse.urlsplit(url).path,re.I) and collectible(clean(title)) and appropriate(clean(title)):
+                    found[canonical(url)]=clean(title)
+            print('extra_source_discovered',kind,len(found),flush=True)
+        except Exception as error:print('source_failed',kind,error_code(error),flush=True)
+        return found
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        results=list(pool.map(scan, EXTRA_VIDEO_LISTINGS.items()))
+    return {k:v for group in results for k,v in group.items()}
+
+def discover(video_only=False):
     candidates={}
     def add(url,title):
         if source(url) and collectible(clean(title)):
@@ -345,7 +370,8 @@ def discover():
     for url, item in RESHET_ITEMS.items():
         if source(url) == 'reshet' and recent(item.get('publishDate')) and (item.get('video') or {}).get('kalturaId'):
             add(url, item.get('title'))
-    for url in ['https://mobile.mako.co.il/news','https://mobile.mako.co.il/news-israel-elections','https://www.kan.org.il/content/kan-news/','https://www.c14.co.il/']:
+    def scan_listing(url):
+        found=[]
         try:
             page=fetch(url).decode()
             if source(url)=='n12':
@@ -354,12 +380,17 @@ def discover():
                 teasers=[x for x in walk(data) if isinstance(x.get('itemUrl'),dict) and isinstance(x.get('title'),dict)]
                 for x in teasers:
                     link=x['itemUrl'].get('url','');date=(x.get('date') or {}).get('datetime')
-                    if 'Article-' in link and (not date or recent(date)):add(link,x['title'].get('text',''))
-                if teasers:continue
+                    if 'Article-' in link and (not date or recent(date)):found.append((link,x['title'].get('text','')))
+                if teasers:return found
             parser=Links(url);parser.feed(page)
             for link,title in parser.links:
-                if re.search(r'Article-[a-f0-9]+|/article/\d+|/content/kan-news/[^/]+/\d+',link):add(link,title)
+                if re.search(r'Article-[a-f0-9]+|/article/\d+|/content/kan-news/[^/]+/\d+',link):found.append((link,title))
         except Exception as e:print('source_failed',source(url),error_code(e),flush=True)
+        return found
+    listing_urls=['https://mobile.mako.co.il/news','https://mobile.mako.co.il/news-israel-elections','https://www.kan.org.il/content/kan-news/','https://www.kan.org.il/content/kan-news/politic/','https://www.c14.co.il/']
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        for found in pool.map(scan_listing,listing_urls):
+            for link,title in found:add(link,title)
     reshet_ok=False
     for path in ['/news/','/news/politics/politics/','/tags/survey/']:
         try:
@@ -379,11 +410,12 @@ def discover():
         for channel in YOUTUBE_CHANNELS:
             try:candidates.update(official_youtube(channel))
             except Exception as error:print('source_failed','reshet_youtube',error_code(error),flush=True)
-    try:
-        for cat in [None,483,487]:
+    for cat in [None,483,487]:
+        try:
             for item in get_json('https://api.i24news.tv/v2/he/contents?'+urllib.parse.urlencode({**({'category':cat} if cat is not None else {}),'page':1,'limit':12,'countable':1,'inSlider':0,'sort':'-sortDate'})):
                 if recent(item.get('publishedAt')):add(item['frontendUrl'],item.get('title','')+' בחירות')
-    except Exception as e:print('source_failed','i24',error_code(e),flush=True)
+        except Exception as e:print('source_failed','i24',error_code(e),flush=True)
+    if video_only:candidates.update(discover_extra_video_sources())
     return candidates
 
 def select_playback(context):
@@ -446,6 +478,7 @@ def article(url):
     remember_date(url,date)
     # The official election section is an editorial relevance signal too.
     if not collectible(title):raise ValueError('missing_article_title')
+    if kind in EXTRA_VIDEO_LISTINGS and not appropriate(title):return title,[]
     if kind=='n12':
         media=[]
         for video in mako_videos(page_data,objects):
@@ -457,7 +490,7 @@ def article(url):
     media=[]
     for obj in objects:
         if any(t in ['VideoObject','AudioObject'] for t in ([obj.get('@type')] if isinstance(obj.get('@type'),str) else obj.get('@type',[]))):
-            if obj.get('contentUrl'):media.append(obj['contentUrl'])
+            if isinstance(obj.get('contentUrl'),str) and urllib.parse.urlsplit(obj['contentUrl']).scheme=='https':media.append(obj['contentUrl'])
             elif kind=='c14' and str(obj.get('embedUrl','')).startswith('https://snippet.univtec.com/'):media.extend(immergo(obj['embedUrl']))
     return title,list(dict.fromkeys(media))
 
