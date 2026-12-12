@@ -18,7 +18,7 @@ jobs:
           python-version: "3.12"
       - name: Install media tools
         run: |
-          python -m pip install "yt-dlp[default]==2026.10.21"
+          python -m pip install "yt-dlp[default]==2026.12.6"
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg
       - name: Verify a short public video and audio download from each source
         run: |
