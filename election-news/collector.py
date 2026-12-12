@@ -376,7 +376,19 @@ RESHET_ISRAEL_CATALOG = 'https://e138720-c36d5535.preview.clientscenter.co.il/ca
 
 def israel_reshet_catalog():
     """Supplement official news-13 discovery; never route another source here."""
-    data = json.loads(direct_fetch(RESHET_ISRAEL_CATALOG, timeout=45))
+    try:
+        raw = direct_fetch(RESHET_ISRAEL_CATALOG, timeout=45)
+    except urllib.error.HTTPError as error:
+        if error.code != 503:raise
+        error.close()
+        # Hobby instances may sleep. Use the provider's ordinary request-based wakeup.
+        # No artificial keepalive: only wake when real collection needs the catalog.
+        print('israel_reshet_wakeup',flush=True)
+        try:direct_fetch(RESHET_ISRAEL_CATALOG.rsplit('/',1)[0]+'/health', timeout=20)
+        except (urllib.error.URLError,TimeoutError,ValueError):pass
+        time.sleep(8)
+        raw=direct_fetch(RESHET_ISRAEL_CATALOG,timeout=45)
+    data = json.loads(raw)
     if not isinstance(data, dict) or data.get('source') != 'reshet' or not isinstance(data.get('items'), dict):
         raise ValueError('invalid_israel_catalog')
     accepted = {}
@@ -688,7 +700,9 @@ def main():
                 if code not in ('stale_or_missing_publication_date','not_election_article','not_public_or_old','content_not_allowed'):
                     bucket=failure_bucket(url);failures[bucket]=failures.get(bucket,0)+1
                 reports.append({'url':url,'status':'blocked','error':code});print('article_failed',source(url),error_code(e),canonical(url),flush=True)
-    if reports and not args.dry_run:worker(endpoint,'/collector/report',json.dumps({'items':reports[:100]}).encode(),{'Content-Type':'application/json'})
+    if reports and not args.dry_run:
+        for offset in range(0,len(reports),100):
+            worker(endpoint,'/collector/report',json.dumps({'items':reports[offset:offset+100]}).encode(),{'Content-Type':'application/json'})
     print('complete',count,'uploads',len(reports),'reports',flush=True)
     if collection_failed(count,reports):raise SystemExit('collection_failed: no uploads and unresolved media/source errors; see article_failed records')
 if __name__=='__main__':main()
