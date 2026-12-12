@@ -24,6 +24,28 @@ class VideoDigestTests(unittest.TestCase):
         self.assertEqual([x.args[0] for x in sleep.call_args_list], [2, 5])
         self.assertTrue(all(0 < x <= 1500 for x in calls))
 
+    def test_budget_and_length_failures_are_not_retried(self):
+        from unittest.mock import Mock
+        for message in ('blur_analysis_budget_exceeded', 'blur_render_budget_exceeded', 'clip_too_long_for_blur'):
+            process = Mock(side_effect=ValueError(message))
+            with patch.object(v.time, 'sleep') as sleep:
+                with self.assertRaisesRegex(ValueError, message):
+                    v.retry_processing(process)
+            self.assertEqual(process.call_count, 1)
+            sleep.assert_not_called()
+
+    def test_clip_too_long_is_rejected_before_blurring(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(v.os.environ, {'BLUR_WOMEN': '1'}), \
+                patch.object(v, 'video_inputs', return_value=('https://cdn.example/v.mp4', None)), \
+                patch.object(v.subprocess, 'run'), \
+                patch.object(v, 'probe', return_value=v.MAX_BLUR_SECONDS + 1), \
+                patch.object(v, 'frame_analyzer') as analyzer:
+            with self.assertRaisesRegex(ValueError, 'clip_too_long_for_blur'):
+                v.make_video('https://cdn.example/v.mp4', Path(tmp) / 'clip.mp4')
+            analyzer.assert_not_called()
+
     def test_rate_limit_uses_longer_bounded_backoff(self):
         with patch.object(v.time, 'sleep') as sleep:
             with self.assertRaisesRegex(ValueError, 'blur_provider_429'):

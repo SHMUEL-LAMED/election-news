@@ -8,6 +8,14 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(collector.canonical('https://mobile.mako.co.il/news-israel-elections/2026/Article-a.htm?tracking=1#media=1'),'https://www.mako.co.il/news-israel-elections/2026/Article-a.htm')
         self.assertIsNone(collector.source('https://mako.co.il.attacker.example/item'))
 
+    def test_channel14_publication_date_from_article_meta_tags(self):
+        page='<html><head><meta property="article:modified_time" content="2026-12-12T10:00:00+02:00"><meta property="article:published_time" content="2026-12-11T09:30:00+02:00"></head><h1>סקר מנדטים</h1></html>'
+        title,date,_,_=collector.article_metadata(page,'c14')
+        self.assertEqual(date,'2026-12-11T09:30:00+02:00')
+        self.assertEqual(collector.meta_publication('<time itemprop="datePublished" datetime="2026-12-10T08:00:00Z">'),'2026-12-10T08:00:00Z')
+        self.assertIsNone(collector.meta_publication('<meta property="article:modified_time" content="2026-12-12T10:00:00Z">'))
+        self.assertIsNone(collector.meta_publication('<meta property="article:published_time" content="not a date">'))
+
     def test_hls_selects_public_audio_and_rejects_live_encrypted_and_private_resources(self):
         master='#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=900\nvideo.m3u8'
         audio='#EXTM3U\n#EXTINF:5,\na.ts\n#EXT-X-ENDLIST'

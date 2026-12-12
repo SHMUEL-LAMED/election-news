@@ -210,6 +210,15 @@ def next_data(page):
     match=re.search(r'<script\b[^>]*id=["\']__NEXT_DATA__["\'][^>]*>([\s\S]*?)</script>',page,re.I)
     return json.loads(match[1]) if match else {}
 
+def meta_publication(page):
+    # The article's own publication tag only; never dateModified, navigation or today's date.
+    for pattern in (r'<meta\b[^>]*(?:property|name)=["\'](?:article:published_time|og:article:published_time|pubdate|publishdate)["\'][^>]*>',
+                    r'<(?:meta|time)\b[^>]*itemprop=["\']datePublished["\'][^>]*>'):
+        for tag in re.findall(pattern,page,re.I):
+            value=re.search(r'\b(?:content|datetime)=["\']([^"\']+)["\']',tag,re.I)
+            if value and publication_time(value[1].strip()) is not None:return value[1].strip()
+    return None
+
 def article_metadata(page,kind):
     objects=list(ld(page))
     page_data=next_data(page).get('props',{}).get('pageProps',{}).get('pageData',{}) if kind=='n12' else {}
@@ -221,6 +230,7 @@ def article_metadata(page,kind):
     news=next((x for x in articles if x.get('datePublished')),next(iter(articles),{}))
     title=clean(news.get('headline') or page_data.get('header',{}).get('title',{}).get('text') or next(iter(re.findall(r'<h1\b[^>]*>([\s\S]*?)</h1>',page,re.I)),''))
     date=news.get('datePublished')
+    if not date and kind=='c14':date=meta_publication(page)
     if not date and kind=='n12':
         date=page_data.get('header',{}).get('publishDate',{}).get('datetime') or page_data.get('seo',{}).get('publishedTime')
     # Media must belong to the selected article, not another JSON-LD item
@@ -475,6 +485,10 @@ def article(url):
         if not collectible(title):return title,[]
         entry=(x.get('video') or {}).get('kalturaId');return clean(title),kaltura(entry) if entry else []
     page,title,date,objects,page_data=article_page(url,kind)
+    if kind=='c14' and publication_time(date) is None:
+        # Shows which page shape lacks a date, so the next change can be made from evidence.
+        types=sorted({str(x.get('@type')) for x in objects if x.get('@type')})
+        print('c14_page_shape','bytes',len(page),'ld_json',len(re.findall(r'application/ld\+json',page,re.I)),'next_data',int('__NEXT_DATA__' in page),'schemas',','.join(types),'title',title[:80],flush=True)
     remember_date(url,date)
     # The official election section is an editorial relevance signal too.
     if not collectible(title):raise ValueError('missing_article_title')
