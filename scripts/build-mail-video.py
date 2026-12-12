@@ -36,6 +36,31 @@ const newsDriveBlur=createDriveBlurMaintenance({
   return response.json();
  },
 });
+async function newsArchiveTarget(env,{name,day,channel}){
+  if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(day))throw Error('invalid_video_day');
+  const root=await driveFolder(env,'כתבות וידאו — מסונן');
+  const query="name='"+day+"' and '"+root+"' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false";
+  const found=await gapi(env,'https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(query)+'&fields=files(id)');
+  let folder=found.files?.[0]?.id;
+  if(!folder)folder=(await gapi(env,'https://www.googleapis.com/drive/v3/files',{body:{name:day,mimeType:'application/vnd.google-apps.folder',parents:[root]}})).id;
+  if(!folder)throw Error('daily_folder_not_confirmed');
+  // Inside each day, articles are grouped into one subfolder per channel.
+  if(channel!==undefined){
+   if(typeof channel!=='string'||!/^[\\p{L}\\p{N} ]{1,40}$/u.test(channel))throw Error('invalid_video_channel');
+   const channelQuery="name='"+channel+"' and '"+folder+"' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false";
+   const channelFound=await gapi(env,'https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(channelQuery)+'&fields=files(id)');
+   let channelFolder=channelFound.files?.[0]?.id;
+   if(!channelFolder)channelFolder=(await gapi(env,'https://www.googleapis.com/drive/v3/files',{body:{name:channel,mimeType:'application/vnd.google-apps.folder',parents:[folder]}})).id;
+   if(!channelFolder)throw Error('channel_folder_not_confirmed');
+   folder=channelFolder;
+  }
+  // A title with an apostrophe (common in Hebrew transliteration) otherwise ends the quoted value and Drive answers 400.
+  const quoted=name.replace(/\\\\/g,'\\\\\\\\').replace(/'/g,"\\\\'");
+  const existingQuery="name='"+quoted+"' and '"+folder+"' in parents and trashed=false";
+  const existing=await gapi(env,'https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(existingQuery)+'&fields=files(id,name,webViewLink,size)');
+  return {folder,existing:existing.files?.[0]};
+}
+
 const newsVideoMail=newsVideoBridgeFactory({
  sendMail:false,
  requireWomenBlur:true,
@@ -59,30 +84,27 @@ const newsVideoMail=newsVideoBridgeFactory({
  },
  verify:(token,env,audience)=>newsVideoAuth(token,{COLLECTOR_REPO:'SHMUEL-LAMED/election-news',COLLECTOR_REPO_ID:'1457981746'},audience),
  google:(env,url,options)=>gapi(env,url,options),
- storeVideo:async(env,{name,bytes,day,channel})=>{
-  if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(day))throw Error('invalid_video_day');
-  const root=await driveFolder(env,'כתבות וידאו — מסונן');
-  const query="name='"+day+"' and '"+root+"' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false";
-  const found=await gapi(env,'https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(query)+'&fields=files(id)');
-  let folder=found.files?.[0]?.id;
-  if(!folder)folder=(await gapi(env,'https://www.googleapis.com/drive/v3/files',{body:{name:day,mimeType:'application/vnd.google-apps.folder',parents:[root]}})).id;
-  if(!folder)throw Error('daily_folder_not_confirmed');
-  // Inside each day, articles are grouped into one subfolder per channel.
-  if(channel!==undefined){
-   if(typeof channel!=='string'||!/^[\\p{L}\\p{N} ]{1,40}$/u.test(channel))throw Error('invalid_video_channel');
-   const channelQuery="name='"+channel+"' and '"+folder+"' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false";
-   const channelFound=await gapi(env,'https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(channelQuery)+'&fields=files(id)');
-   let channelFolder=channelFound.files?.[0]?.id;
-   if(!channelFolder)channelFolder=(await gapi(env,'https://www.googleapis.com/drive/v3/files',{body:{name:channel,mimeType:'application/vnd.google-apps.folder',parents:[folder]}})).id;
-   if(!channelFolder)throw Error('channel_folder_not_confirmed');
-   folder=channelFolder;
-  }
-  // A title with an apostrophe (common in Hebrew transliteration) otherwise ends the quoted value and Drive answers 400.
-  const quoted=name.replace(/\\\\/g,'\\\\\\\\').replace(/'/g,"\\\\'");
-  const existingQuery="name='"+quoted+"' and '"+folder+"' in parents and trashed=false";
-  const existing=await gapi(env,'https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(existingQuery)+'&fields=files(id,name,webViewLink)');
-  if(existing.files?.[0]?.id)return existing.files[0];
-  return driveUpload(env,{name,mime:'video/mp4',bytes,folder});
+ storeVideo:async(env,options)=>{
+  const {folder,existing}=await newsArchiveTarget(env,options);
+  return existing||driveUpload(env,{name:options.name,mime:'video/mp4',bytes:options.bytes,folder});
+ },
+ beginVideo:async(env,options)=>{
+  const {folder,existing}=await newsArchiveTarget(env,options);
+  if(existing)return {saved:existing};
+  const response=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,webViewLink,size',{method:'POST',headers:{Authorization:'Bearer '+await accessToken(env),'Content-Type':'application/json','X-Upload-Content-Type':'video/mp4','X-Upload-Content-Length':String(options.size)},body:JSON.stringify({name:options.name,parents:[folder],mimeType:'video/mp4'})});
+  if(!response.ok)throw Error('drive_session_'+response.status);
+  const session=response.headers.get('Location');
+  if(!session||new URL(session).hostname!=='www.googleapis.com')throw Error('invalid_drive_session');
+  return {session,offset:0};
+ },
+ writeVideo:async(env,{session,size,offset,bytes})=>{
+  if(new URL(session).hostname!=='www.googleapis.com')throw Error('invalid_drive_session');
+  const headers={Authorization:'Bearer '+await accessToken(env),'Content-Range':bytes?'bytes '+offset+'-'+(offset+bytes.length-1)+'/'+size:'bytes */'+size,'Content-Type':'video/mp4'};
+  const response=await fetch(session,{method:'PUT',redirect:'manual',headers,body:bytes||new Uint8Array()});
+  if(response.status===308){const range=response.headers.get('Range');return {offset:range?Number(range.split('-').pop())+1:0};}
+  if(response.status===404||response.status===410)return {expired:true};
+  if(!response.ok)throw Error('drive_chunk_'+response.status);
+  return {saved:await response.json()};
  },
  replaceVideo:async(env,id,bytes,expectedHash)=>{
   // Drive v3 sends no ETag with file content, so the old ETag guard refused every replacement.

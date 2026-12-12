@@ -121,9 +121,10 @@ def video_inputs(url, depth=0):
             bandwidth = re.search(r'BANDWIDTH=(\d+)', line)
             group = re.search(r'AUDIO="([^"]+)"', line)
             if bandwidth:
-                variants.append((int(bandwidth[1]), urllib.parse.urljoin(url, lines[index + 1]), group[1] if group else None))
+                resolution = re.search(r"RESOLUTION=\d+x(\d+)", line)
+                variants.append((int(bandwidth[1]), urllib.parse.urljoin(url, lines[index + 1]), group[1] if group else None, int(resolution[1]) if resolution else 0))
     if variants:
-        _, variant, group = min(variants)
+        _, variant, group, _ = max(variants, key=lambda x: (x[3] <= 720, min(x[3], 720), x[0]))
         video, nested_audio = video_inputs(variant, depth + 1)
         return video, c.hls_input(audio[group]) if group in audio else nested_audio
     if '#EXT-X-STREAM-INF:' in text:
@@ -162,7 +163,7 @@ def make_video(url, destination, deadline=None):
             raise ValueError('untrusted_publisher')
         downloaded = destination.with_suffix('.input.mp4')
         filters = '!is_live & !is_upcoming' + (' & channel_id = ' + channel if channel else '')
-        subprocess.run([os.sys.executable, '-m', 'yt_dlp', '--no-playlist', '--no-warnings', '--socket-timeout', '20', '--js-runtimes', 'node', '--match-filter', filters, '-f', ('worstvideo[ext=mp4][height>=360]+bestaudio[ext=m4a]/' if local_engine() else '') + 'worstvideo[ext=mp4]+bestaudio[ext=m4a]/worst[ext=mp4]', '--merge-output-format', 'mp4', '-o', str(downloaded), url], check=True, capture_output=True, timeout=budget(900))
+        subprocess.run([os.sys.executable, '-m', 'yt_dlp', '--no-playlist', '--no-warnings', '--socket-timeout', '20', '--js-runtimes', 'node', '--match-filter', filters, '-f', 'bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[ext=mp4][height<=720]/best', '--merge-output-format', 'mp4', '-o', str(downloaded), url], check=True, capture_output=True, timeout=budget(900))
         inputs, maps = ['-i', str(downloaded)], ['-map', '0:v:0', '-map', '0:a:0']
     else:
         video, audio = video_inputs(url)
@@ -175,9 +176,9 @@ def make_video(url, destination, deadline=None):
     detail = destination.with_suffix('.detail.mp4') if blur and local_engine() else None
     try:
         subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', *inputs, *maps,
-                        '-vf', 'scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1',
-                        '-r', '20', '-c:v', 'libx264', '-preset', 'veryfast', '-b:v', '128k', '-maxrate', '144k', '-bufsize', '288k', '-g', '40',
-                        '-c:a', 'aac', '-b:a', '32k', '-ac', '2', '-ar', '44100', '-movflags', '+faststart', '-y', str(destination),
+                        '-vf', 'scale=w=min(1280\\,iw):h=min(720\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1',
+                        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
+                        '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '44100', '-movflags', '+faststart', '-y', str(destination),
                         *(['-map', '0:v:0', '-an',
                            '-vf', 'scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1',
                            '-r', '20', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-y', str(detail)] if detail else [])],
@@ -233,17 +234,8 @@ def recover_video(key, media, destination, deadline):
 
 def fit_archive_video(source, destination):
     duration = probe(source)
-    if source.stat().st_size <= LIMIT:
-        subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(source),'-map','0:v:0','-map','0:a:0','-c','copy','-movflags','+faststart','-y',str(destination)],check=True,capture_output=True,timeout=180)
-    else:
-        # Reserve room for container overhead and preserve the entire duration.
-        for fraction in (.87, .70, .55):
-            total = int(LIMIT * 8 * fraction / duration / 1000)
-            audio = min(32, max(12, total // 4))
-            video = max(8, total-audio)
-            subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(source),'-map','0:v:0','-map','0:a:0','-c:v','libx264','-preset','veryfast','-b:v',f'{video}k','-maxrate',f'{video}k','-bufsize',f'{video*2}k','-c:a','aac','-b:a',f'{audio}k','-ac','1','-movflags','+faststart','-y',str(destination)],check=True,capture_output=True,timeout=1200)
-            if destination.stat().st_size <= LIMIT:break
-    if not 0 < destination.stat().st_size <= LIMIT or abs(probe(destination)-duration)>.3:
+    subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(source),'-map','0:v:0','-map','0:a:0','-c','copy','-movflags','+faststart','-y',str(destination)],check=True,capture_output=True,timeout=180)
+    if not 0 < destination.stat().st_size or abs(probe(destination)-duration)>.3:
         raise ValueError('whole_archive_video_invalid')
 
 
@@ -260,7 +252,7 @@ def split_digest(clips, folder, legacy=False):
     if not parts:
         raise ValueError('no_video_parts')
     for part in parts:
-        if not 0 < part.stat().st_size <= (LEGACY_LIMIT if legacy else LIMIT):
+        if not 0 < part.stat().st_size or (legacy and part.stat().st_size > LEGACY_LIMIT):
             raise ValueError('video_part_too_large')
         probe(part)
     return parts
@@ -352,6 +344,40 @@ def postprocess_archive(mail, budget=900):
                 pass
 
 
+def upload_archive(endpoint, batch, number, path):
+    headers={'Content-Type':'video/mp4', **({'X-News-Filter':'women-body-v1'} if os.environ.get('BLUR_WOMEN') == '1' else {})}
+    route='/news-video/part/%s/%d' % (batch['id'], number)
+    size=path.stat().st_size
+    if size <= LIMIT:
+        return c.worker(endpoint, route, path.read_bytes(), headers)
+    digest=hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(4*1024*1024), b''):digest.update(block)
+    route='/news-video/resumable/%s/%d' % (batch['id'], number)
+    meta=json.dumps({'size':size,'sha256':digest.hexdigest()}).encode()
+    state=c.worker(endpoint, route+'/start', meta, {**headers,'Content-Type':'application/json'})
+    if state.get('ok') and 'offset' not in state:return state
+    offset=state['offset']
+    retries=0
+    with path.open('rb') as stream:
+        while offset < size:
+            stream.seek(offset)
+            chunk=stream.read(4*1024*1024)
+            try:
+                result=c.worker(endpoint, route, chunk, {**headers,'X-Upload-Offset':str(offset)})
+            except urllib.error.HTTPError as error:
+                retries+=1
+                if error.code!=409 or retries>3:raise
+                time.sleep(65)
+                result=c.worker(endpoint, route+'/start', meta, {**headers,'Content-Type':'application/json'})
+                if result.get('offset')==offset:continue
+            if 'offset' not in result:return result
+            next_offset=result['offset']
+            if not offset < next_offset <= size:raise ValueError('upload_offset_invalid')
+            offset=next_offset
+    raise ValueError('upload_completion_missing')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--endpoint', required=True)
@@ -391,8 +417,8 @@ def main():
         if not archived.get('more'):
             break
         cursor = archived.get('pageToken', '')
-    if state.get('requireWomenBlur') and os.environ.get('BLUR_WOMEN') != '1':
-        raise ValueError('server_requires_women_blur')
+    if state.get('requireWomenBlur') or os.environ.get('POST_BLUR') == '1':
+        os.environ['BLUR_WOMEN'] = '1'
     pending = state.get('pending')
     if pending:
         candidates = {x['id'].split('#')[0]: x['title'] for x in pending['items']}
@@ -473,7 +499,7 @@ def main():
             # Transport retries use a stable MIME Message-ID and server receipts.
             for attempt in range(3):
                 try:
-                    result = c.worker(mail, '/news-video/part/%s/%d' % (batch['id'], number), part.read_bytes(), {'Content-Type': 'video/mp4', **({'X-News-Filter': 'women-body-v1'} if os.environ.get('BLUR_WOMEN') == '1' else {})})
+                    result = upload_archive(mail, batch, number, part)
                     if not result.get('ok'):
                         raise ValueError('email_not_confirmed')
                     print('video_archived' if result.get('archived') else ('video_emailed' if result.get('gmailId') else 'video_staged'), number, len(parts), result.get('gmailId', ''), flush=True)
@@ -489,7 +515,7 @@ def main():
             if not parts or not result.get('staged'):
                 break
             time.sleep(65)
-            result = c.worker(mail, '/news-video/part/%s/%d' % (batch['id'], len(parts)), parts[-1].read_bytes(), {'Content-Type': 'video/mp4', **({'X-News-Filter': 'women-body-v1'} if os.environ.get('BLUR_WOMEN') == '1' else {})})
+            result = upload_archive(mail, batch, len(parts), parts[-1])
             print('video_archived' if result.get('archived') else 'video_staged', len(parts), len(parts), flush=True)
         if os.environ.get('POST_BLUR') == '1':
             postprocess_archive(mail)

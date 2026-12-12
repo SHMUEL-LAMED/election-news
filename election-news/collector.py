@@ -399,7 +399,7 @@ def select_playback(context):
     if source['format'] in ['applehttp','mpegdash']:return [source['url']]
     allowed=set(source.get('flavorIds','').split(','))
     flavors=sorted([f for f in context.get('flavorAssets',[]) if f.get('id') in allowed and f.get('status')==2 and f.get('fileExt')=='mp4'],key=lambda f:int(f.get('sizeInBytes') or f.get('size',0)*1024))
-    return [re.sub(r'/flavorIds/[^/]+','/flavorIds/'+flavors[0]['id'],source['url'])] if flavors else []
+    return [re.sub(r'/flavorIds/[^/]+','/flavorIds/'+flavors[-1]['id'],source['url'])] if flavors else []
 
 def kaltura(entry):
     data={'apiVersion':'3.3.0','clientTag':'html5:v3.1.0','format':1,'partnerId':2748741,
@@ -417,7 +417,7 @@ def immergo(embed):
     v=j.get('vod',{})
     if v.get('paidType') or v.get('approved') is not True:raise ValueError('playback_restricted')
     files=sorted([f for f in v.get('content',[]) if f.get('type')=='video' and f.get('format')=='mp4'],key=lambda f:int(f.get('resolution','99999x0').split('x')[0]))
-    return [files[0]['downloadUrl']] if files else []
+    return [files[-1]['downloadUrl']] if files else []
 
 def article(url):
     kind=source(url)

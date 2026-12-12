@@ -64,7 +64,7 @@ export function parseWomenFrameResult(value,count){
  return {policy:'women-body-v1',frames:parsed.frames};
 }
 
-export function createVideoMailBridge({verify, google, storeVideo, loadVideo, replaceVideo, fileGone, sendMail=false, analyzeFrames, requireWomenBlur=false}) {
+export function createVideoMailBridge({verify, google, storeVideo, beginVideo, writeVideo, loadVideo, replaceVideo, fileGone, sendMail=false, analyzeFrames, requireWomenBlur=false}) {
  async function mailbox(env){
   const recipient=String(env.BUSINESS_EMAIL||'').toLowerCase();
   if(!/^[^@\s\r\n]+@[^@\s\r\n]+\.[^@\s\r\n]+$/.test(recipient))throw Error('owner_not_configured');
@@ -292,6 +292,49 @@ export function createVideoMailBridge({verify, google, storeVideo, loadVideo, re
      pending.partItemIndices=manifest.partItemIndices;
     }
     await put(env,'pending',pending);return json(pending);
+   }
+   const resumable=/^\/news-video\/resumable\/([a-f0-9]{64})\/(\d+)(\/start)?$/.exec(path);
+   if(resumable&&request.method==='POST'){
+    if(sendMail||!beginVideo||!writeVideo)return json({error:'resumable_unavailable'},409);
+    const part=Number(resumable[2]),key=resumable[1]+':'+part,receipt=await get(env,'receipt:'+key),pending=await get(env,'pending');
+    if(receipt)return json({ok:true,existing:true,complete:true});
+    if(!pending||pending.id!==resumable[1]||part<1||part>pending.parts)return json({error:'unknown_batch'},409);
+    if(request.headers.get('X-News-Filter')!=='women-body-v1')return json({error:'filtered_video_required'},409);
+    if(await get(env,'file:'+key))return json(await finishSingle(env,pending,recipient));
+    const name=archiveFilename(pending.partTitles?.[part-1]||pending.items[pending.partItemIndices?.[part-1]??part-1].title,pending.id,part);
+    const day=partPublicationDay(pending,part);
+    let progress=await get(env,'upload:'+key);
+    async function finish(saved){
+     if(!saved?.id||!saved.webViewLink||new URL(saved.webViewLink).hostname!=='drive.google.com'||(saved.size&&Number(saved.size)!==progress.size))throw Error('drive_upload_not_confirmed');
+     await put(env,'file:'+key,{id:saved.id,url:saved.webViewLink,name,size:progress.size,rawHash:progress.sha256,publicationDay:day,blurred:true});
+     await env.KV.delete('news-video:upload:'+key);
+     return json(await finishSingle(env,pending,recipient));
+    }
+    if(resumable[3]){
+     const {size,sha256}=await request.json();
+     if(!Number.isSafeInteger(size)||size<=ARCHIVE_LIMIT||size>2*1024*1024*1024||!/^[a-f0-9]{64}$/.test(sha256))return json({error:'invalid_upload_metadata'},400);
+     if(progress&&(progress.size!==size||progress.sha256!==sha256))progress=null;
+     if(progress){
+      const checked=await writeVideo(env,{...progress,bytes:null});
+      if(checked.saved)return finish(checked.saved);
+      if(!checked.expired)return json({ok:true,offset:checked.offset});
+     }
+     progress={size,sha256};
+     const started=await beginVideo(env,{name,day,channel:pending.partChannels?.[part-1],size});
+     if(started.saved)return finish(started.saved);
+     progress.session=started.session;
+     await put(env,'upload:'+key,progress);
+     return json({ok:true,offset:0});
+    }
+    if(!progress)return json({error:'upload_session_missing'},409);
+    const offset=Number(request.headers.get('X-Upload-Offset')),length=Number(request.headers.get('Content-Length'));
+    if(!Number.isSafeInteger(offset)||offset<0||offset%262144||!Number.isSafeInteger(length)||length<=0||length>4*1024*1024||offset+length>progress.size||(offset+length<progress.size&&length%262144))return json({error:'invalid_upload_chunk'},400);
+    const bytes=new Uint8Array(await request.arrayBuffer());
+    if(bytes.length!==length||(offset===0&&new TextDecoder().decode(bytes.subarray(4,8))!=='ftyp'))return json({error:'invalid_mp4_chunk'},400);
+    const result=await writeVideo(env,{...progress,offset,bytes});
+    if(result.saved)return finish(result.saved);
+    if(result.expired)return json({error:'upload_session_expired'},409);
+    return json({ok:true,offset:result.offset});
    }
    const match=/^\/news-video\/part\/([a-f0-9]{64})\/(\d+)$/.exec(path);
    if(match&&request.method==='POST'){

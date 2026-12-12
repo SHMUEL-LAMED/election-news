@@ -215,3 +215,26 @@ test('manifest carries a channel folder per part and rejects unsafe names',async
  assert.deepEqual(validateVideoManifest({items,parts:1,partChannels:['כאן 11']}).partChannels,['כאן 11']);
  assert.throws(()=>validateVideoManifest({items,parts:1,partChannels:["a'b"]}),/invalid_part_channels/);
 });
+
+test('resumable archive uploads a large filtered MP4 as one Drive file',async()=>{
+ const total=20*1024*1024, offsets=[];
+ const s=setup(false,()=>null,{
+  beginVideo:async()=>({session:'session',offset:0}),
+  writeVideo:async(e,{offset,bytes,size})=>{
+   if(!bytes)return {offset:offsets.at(-1)||0};
+   offsets.push(offset+bytes.length);
+   return offset+bytes.length===size?{saved:{id:'one-file',webViewLink:'https://drive.google.com/file/d/one-file/view',size:String(size)}}:{offset:offset+bytes.length};
+  }
+ });
+ const b=await (await s.route(s.request('/news-video/start',JSON.stringify({items:[s.item],parts:1}),{}),s.env)).json();
+ const path='/news-video/resumable/'+b.id+'/1',headers={'X-News-Filter':'women-body-v1'};
+ const start=await (await s.route(s.request(path+'/start',JSON.stringify({size:total,sha256:'a'.repeat(64)}),headers),s.env)).json();
+ assert.equal(start.offset,0);
+ for(let offset=0;offset<total;offset+=4*1024*1024){
+  const bytes=new Uint8Array(4*1024*1024);if(!offset)bytes.set(tinyVideo);
+  const result=await(await s.route(s.request(path,bytes,{...headers,'Content-Length':String(bytes.length),'X-Upload-Offset':String(offset)}),s.env)).json();
+  if(offset+bytes.length===total)assert.equal(result.complete,true);else assert.equal(result.offset,offset+bytes.length);
+ }
+ assert.equal(JSON.parse(s.values.get('news-video:file:'+b.id+':1')).id,'one-file');
+ assert.equal(JSON.parse(s.values.get('news-video:state')).sent.length,1);
+});
