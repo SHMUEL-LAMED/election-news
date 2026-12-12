@@ -371,6 +371,28 @@ def discover_extra_video_sources():
         results=list(pool.map(scan, EXTRA_VIDEO_LISTINGS.items()))
     return {k:v for group in results for k,v in group.items()}
 
+RESHET_ISRAEL_CATALOG = 'https://e138720-c36d5535.preview.clientscenter.co.il/catalog'
+
+def israel_reshet_catalog():
+    """Supplement official news-13 discovery; never route another source here."""
+    data = json.loads(direct_fetch(RESHET_ISRAEL_CATALOG, timeout=45))
+    if not isinstance(data, dict) or data.get('source') != 'reshet' or not isinstance(data.get('items'), dict):
+        raise ValueError('invalid_israel_catalog')
+    accepted = {}
+    for url, item in list(data['items'].items())[:300]:
+        if not isinstance(url, str) or not isinstance(item, dict):
+            continue
+        u = urllib.parse.urlsplit(url)
+        if u.scheme != 'https' or u.hostname not in ('13tv.co.il','www.13tv.co.il') or u.username or u.password or u.port not in (None,443) or not re.search(r'/news/.+\d{5,}', u.path):
+            continue
+        title, date = item.get('title'), item.get('publishDate')
+        video = item.get('video')
+        entry = video.get('kalturaId') if isinstance(video, dict) else None
+        if not isinstance(title, str) or not collectible(title) or not appropriate(title) or not recent(date) or not isinstance(entry, str) or not re.fullmatch(r'[A-Za-z0-9_]+',entry):
+            continue
+        accepted[canonical(url)] = {'title':clean(title),'publishDate':date,'video':{'kalturaId':entry}}
+    return accepted
+
 def discover(video_only=False):
     candidates={}
     def add(url,title):
@@ -410,6 +432,14 @@ def discover(video_only=False):
                     link=urllib.parse.urljoin('https://13tv.co.il',item['link']);add(link,str(item['title'])+' '+str(item.get('secondaryTitle') or ''))
                     if source(link)=='reshet' and canonical(link) in candidates:RESHET_ITEMS[canonical(link)]=item
         except Exception as e:print('source_failed','reshet',error_code(e),flush=True)
+    try:
+        israeli_items = israel_reshet_catalog()
+        for url, item in israeli_items.items():
+            add(url,item['title'])
+            RESHET_ITEMS.setdefault(url,item)
+        print('israel_reshet_catalog',len(israeli_items),flush=True)
+    except Exception as error:
+        print('source_failed','reshet_israel',error_code(error),flush=True)
     if not reshet_ok:
         catalog=Path(__file__).with_name('reshet-seed.json')
         if catalog.exists():
