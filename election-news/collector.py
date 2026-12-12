@@ -253,7 +253,9 @@ def mako_videos(page_data,objects):
     videos=[];seen=set()
     # Only this article's main video and body, never recommendations or navigation.
     header=page_data.get('header',{})
-    for x in [header.get('mainVideo')]:
+    content=page_data.get('content', [])
+    body_videos=[block.get('video') for block in content if isinstance(block,dict)] if isinstance(content,list) else []
+    for x in [header.get('mainVideo')]+body_videos:
         if not isinstance(x,dict) or not all(x.get(k) for k in ['videoVcmId','videoChannelId','videoGalleryChannelId']):continue
         if x.get('isLive'):continue
         if x['videoVcmId'] not in seen:videos.append(x);seen.add(x['videoVcmId'])

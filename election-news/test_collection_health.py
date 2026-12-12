@@ -75,7 +75,7 @@ class CollectionHealth(unittest.TestCase):
 
 
 class KanOwnPlayer(unittest.TestCase):
-    def test_prefers_kan_hls_over_youtube_and_ignores_other_hosts(self):
+    def test_rejects_kan_unassociated_page_players(self):
         page = ('<iframe src="https://www.youtube.com/embed/abcdefghijk"></iframe>'
                 '<script>{"a":"https:\\/\\/r.il.cdn-redge.media\\/kan\\/x\\/index.m3u8?t=1",'
                 '"b":"https://evil.example/x.m3u8"}</script>')
@@ -87,4 +87,4 @@ class KanOwnPlayer(unittest.TestCase):
             _, media = collector.article('https://www.kan.org.il/content/kan-news/politic/123456/')
         finally:
             collector.article_page, collector.remember_date, collector.collectible = saved
-        self.assertEqual(media, ['https://r.il.cdn-redge.media/kan/x/index.m3u8?t=1'])
+        self.assertEqual(media, [])
