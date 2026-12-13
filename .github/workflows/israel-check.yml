@@ -1,0 +1,38 @@
+name: Israeli catalog and Kan player diagnostic
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - working-directory: election-news
+        run: |
+          python - <<'PY'
+          import collector as c, re, concurrent.futures as cf, urllib.parse as u, json
+          def catalog():
+              try:
+                  data=c.israel_reshet_catalog()
+                  print('ISRAEL count',len(data))
+                  return bool(data)
+              except Exception as e:
+                  print('ISRAEL error',c.error_code(e))
+                  return False
+          def inspect(url):
+              try:
+                  page,title,date,objects,_=c.article_page(url,'kan')
+                  markers=list(dict.fromkeys(re.findall(r'<[^<>]{0,180}(?:data-video|data-player|video-player|data-media|<video|<iframe|\.m3u8|\.mp4|data-entry|kan-player)[^<>]{0,400}>',page,re.I)))
+                  summary=[re.sub(r'\?[^"\s<>]+','',m)[:300] for m in markers[:6]]
+                  print('KAN',u.urlsplit(url).path,len(objects),str(summary)[:1100],flush=True)
+                  return bool(objects)
+              except Exception as e: print('KAN error',c.error_code(e))
+          with cf.ThreadPoolExecutor(max_workers=4) as pool:
+              il=pool.submit(catalog)
+              root='https://www.kan.org.il/content/kan-news/'
+              p=c.Links(root);p.feed(c.fetch(root).decode())
+              links=list(dict.fromkeys(c.canonical(x) for x,t in p.links if c.source(x)=='kan' and re.search('/content/kan-news/[^/]+/[0-9]+',x)))
+              checks=list(pool.map(inspect,links[:14]))
+              if not il.result() or not any(checks):raise SystemExit(1)
+          PY

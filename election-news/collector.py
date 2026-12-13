@@ -426,7 +426,7 @@ def discover_extra_video_sources():
         results=list(pool.map(scan, EXTRA_VIDEO_LISTINGS.items()))
     return {k:v for group in results for k,v in group.items()}
 
-RESHET_ISRAEL_CATALOG = 'https://e138720-c36d5535.preview.clientscenter.co.il/catalog'
+RESHET_ISRAEL_CATALOG = 'https://e138720-cmxktlz4.preview.clientscenter.co.il/catalog'
 
 def israel_reshet_catalog():
     """Supplement official news-13 discovery; never route another source here."""
