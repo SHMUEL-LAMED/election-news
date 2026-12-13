@@ -13,6 +13,7 @@ LISTINGS = ('/news/politics/politics/', '/news/politics/', '/tags/survey/')
 LOCK = threading.Lock()
 CACHE = None
 CACHE_TIME = 0
+KAN_CHECK = None
 
 def listing_objects(path):
     # Read the publisher's public pages first, including changed Next.js schemas.
@@ -83,6 +84,20 @@ def catalog():
             CACHE, CACHE_TIME = result, time.monotonic()
         return result
 
+def kan_probe():
+    def check(url):
+        try:
+            page=collector.direct_fetch(url,timeout=10).decode()
+        except Exception as exc:return 'article_'+collector.error_code(exc)
+        urls=kan_public.videos(page,url)
+        if not urls:return 'no_public_vod'
+        try:
+            raw=collector.direct_fetch(urls[0],timeout=10)
+            return 'playlist' if raw.startswith(b'#EXTM3U') and b'#EXT-X-KEY:' not in raw else 'unsupported'
+        except Exception as exc:return 'playlist_'+collector.error_code(exc)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        return list(pool.map(check,list(kan_public.listings(collector))[:3]))
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ('/','/health'):
@@ -90,6 +105,12 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/catalog':
             payload = catalog()
             status = 200 if payload['items'] or payload['feed'] else 502
+        elif self.path == '/kan-health':
+            with LOCK:
+                global KAN_CHECK
+                if not KAN_CHECK or time.monotonic()-KAN_CHECK[0]>600:
+                    KAN_CHECK=(time.monotonic(),kan_probe())
+                status,payload=200,{'checks':KAN_CHECK[1]}
         elif self.path == '/kan':
             payload={'source':'kan','links':kan_public.listings(collector)}
             status=200 if payload['links'] else 502
