@@ -12,6 +12,7 @@ jobs:
         run: |
           python - <<'PY'
           import collector as c, re, concurrent.futures as cf, urllib.parse as u, json
+          import video_mail as vm
           def reshet():
               try:
                   data=c.israel_reshet_catalog()
@@ -24,8 +25,15 @@ jobs:
                   title,media=c.article(url)
                   if not media:return False
                   phase='playlist'
-                  body=c.fetch(media[0],timeout=10)
-                  return b'#EXTM3U' in body and b'#EXT-X-KEY:' not in body
+                  if not c.appropriate(title) or not c.recent(c.PUBLICATION_DATES.get(c.canonical(url))):return False
+                  v,a=vm.video_inputs(media[0])
+                  phase='segment'
+                  for stream in filter(None,[v,a]):
+                      segment=next(x.strip() for x in c.fetch(stream,timeout=10).decode().splitlines() if x.strip() and not x.startswith('#'))
+                      link=u.urljoin(stream,segment)
+                      c.public_url(link)
+                      if len(c.direct_fetch(link,{'Range':'bytes=0-4095'},timeout=12))<188:return False
+                  return True
               except Exception as e:print('KAN',phase,c.error_code(e),flush=True);return False
           with cf.ThreadPoolExecutor(max_workers=4) as pool:
               il=pool.submit(reshet)
@@ -33,6 +41,6 @@ jobs:
               print('KAN newest',list(urls)[:2])
               checks=list(pool.map(check,list(urls)[:12]))
               print('ISRAEL Kan checks',json.loads(c.direct_fetch(c.RESHET_ISRAEL_CATALOG.rsplit('/',1)[0]+'/kan-health',timeout=60)).get('checks'))
-              print('KAN',len(urls),'playlists',sum(checks),flush=True)
+              print('KAN',len(urls),'readable segments',sum(checks),flush=True)
               if not il.result() or not any(checks):raise SystemExit(1)
           PY
