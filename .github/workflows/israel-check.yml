@@ -20,16 +20,19 @@ jobs:
               except Exception as e:print('ISRAEL error',c.error_code(e));return False
           def check(url):
               try:
+                  phase='page'
                   title,media=c.article(url)
                   if not media:return False
+                  phase='playlist'
                   body=c.fetch(media[0],timeout=10)
                   return b'#EXTM3U' in body and b'#EXT-X-KEY:' not in body
-              except Exception as e:print('KAN',c.error_code(e),flush=True);return False
+              except Exception as e:print('KAN',phase,c.error_code(e),flush=True);return False
           with cf.ThreadPoolExecutor(max_workers=4) as pool:
               il=pool.submit(reshet)
               urls=c.kan_index()
               print('KAN newest',list(urls)[:2])
               checks=list(pool.map(check,list(urls)[:12]))
+              print('ISRAEL Kan checks',json.loads(c.direct_fetch(c.RESHET_ISRAEL_CATALOG.rsplit('/',1)[0]+'/kan-health',timeout=60)).get('checks'))
               print('KAN',len(urls),'playlists',sum(checks),flush=True)
               if not il.result() or not any(checks):raise SystemExit(1)
           PY
