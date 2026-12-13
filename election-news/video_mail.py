@@ -3,6 +3,7 @@
 import argparse
 import concurrent.futures
 import threading
+from collections import deque
 import datetime as dt
 import hashlib
 import json
@@ -445,6 +446,37 @@ def archive_ready(mail, clip, item):
                     return
 
 
+class FairDownloads:
+    """Dispatch available items from the least-served publisher first."""
+    def __init__(self):
+        self.condition=threading.Condition()
+        self.queues={}
+        self.served={}
+        self.total=0
+        self.closed=False
+
+    def add(self, entry):
+        kind=c.source(entry[1])
+        with self.condition:
+            self.queues.setdefault(kind,deque()).append((self.total,entry))
+            self.total+=1
+            self.condition.notify()
+
+    def take(self):
+        with self.condition:
+            while not any(self.queues.values()) and not self.closed:
+                self.condition.wait()
+            available=[kind for kind,queue in self.queues.items() if queue]
+            if not available:return None
+            kind=min(available,key=lambda k:self.served.get(k,0))
+            self.served[kind]=self.served.get(kind,0)+1
+            return self.queues[kind].popleft()
+
+    def close(self):
+        with self.condition:
+            self.closed=True
+            self.condition.notify_all()
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--endpoint', required=True)
@@ -476,7 +508,7 @@ def main():
         return
     # Recover earlier mailed videos before contacting publishers again.
     cursor = ''
-    for _ in range(40):
+    for _ in range(4):
         try:
             archived = c.worker(mail, '/news-video/backfill', json.dumps({'pageToken': cursor}).encode(), {'Content-Type': 'application/json'})
             if not archived.get('ok'):raise ValueError('drive_backfill_not_confirmed')
@@ -498,6 +530,8 @@ def main():
         if resume_whole:
             staged=set(pending.get('stagedParts',[]))|set(pending.get('sent',[]))
             required={key for key,(index,_) in pinned.items() if index+1 not in staged}
+        if any(c.source(url)=='kan' for url in candidates):
+            c.kan_index()
         # discover() is skipped here, so restore the pinned YouTube feed entries from the batch itself.
         for x in pending['items']:
             if urllib.parse.urlsplit(x['id']).hostname == 'www.youtube.com' and c.source(x['id']):
@@ -540,7 +574,7 @@ def main():
                                 with guard:
                                     if key not in queued:
                                         queued.add(key)
-                                        tasks.append(downloads.submit(deliver, (len(tasks), entry)))
+                                        tasks.add(entry)
                 except Exception as error:
                     reason=c.error_code(error)
                     if not pending and reason in ('stale_or_missing_publication_date','not_public_or_old','not_election_article','content_not_allowed','http_404','http_410'):
@@ -556,6 +590,7 @@ def main():
             if time.monotonic()-start>5400:return None
             path=folder/('clip-%03d.mp4'%index)
             try:
+                print('video_started',c.source(key),index,flush=True)
                 duration=recover_video(key,video,path,deadline=start+6000)
                 print('video_ready',c.source(key),round(duration),flush=True)
                 return path,pinned[key][1] if pending else {'id':key,'title':title[:600],'publishedAt':date}
@@ -564,7 +599,7 @@ def main():
                 return None
         if not pending:
             guard, bridge = threading.Lock(), threading.Lock()
-            queued, tasks = set(), []
+            queued, tasks = set(), FairDownloads()
             def deliver(entry):
                 ready = download(entry)
                 if not ready:
@@ -579,17 +614,28 @@ def main():
                     return False
                 finally:
                     path.unlink(missing_ok=True)
-            # Submit each candidate as soon as its own metadata is available.
+            def consume():
+                confirmed=0
+                while True:
+                    entry=tasks.take()
+                    if entry is None:return confirmed
+                    confirmed+=bool(deliver(entry))
+            # Keep workers busy immediately, but do not queue every video from
+            # a fast publisher ahead of all the others.
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as downloads:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-                    stats = list(pool.map(resolve_source,groups.items()))
-                count = sum(task.result() for task in tasks)
+                workers=[downloads.submit(consume) for _ in range(2)]
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                        stats = list(pool.map(resolve_source,groups.items()))
+                finally:
+                    tasks.close()
+                count=sum(worker.result() for worker in workers)
             errors = sum(n for _,_,n in stats)
-            print('drive_complete',count,'confirmed',len(tasks)-count,'deferred',errors,'source_errors',flush=True)
+            print('drive_complete',count,'confirmed',tasks.total-count,'deferred',errors,'source_errors',flush=True)
             if os.environ.get('POST_BLUR') == '1':
                 postprocess_archive(mail)
             if not candidates:raise SystemExit('drive_discovery_failed: no candidates from any source')
-            if len(tasks)>count or (errors and not count):
+            if tasks.total>count or (errors and not count):
                 raise SystemExit('drive_incomplete: retry unconfirmed items')
             return
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:

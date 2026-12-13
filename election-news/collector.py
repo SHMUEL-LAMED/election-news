@@ -3,6 +3,7 @@
 import argparse, base64, concurrent.futures, datetime as dt, html, ipaddress, json
 import os, re, socket, subprocess, tempfile, time, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
+from email.utils import parsedate_to_datetime
 import kan_public,sys
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -415,6 +416,36 @@ EXTRA_VIDEO_LISTINGS = {
     'inn': ('https://www.inn.co.il/section/08', r'/news/\d+/?$'),
 }
 
+NEWS_FEEDS={
+    'n12': ('https://rcs.mako.co.il/rss/news-military.xml', r'Article-[a-f0-9]+'),
+    'inn': ('https://www.inn.co.il/Rss.aspx', r'/news/\d+/?$'),
+}
+def rss_news(kind):
+    feed, pattern=NEWS_FEEDS[kind]
+    root=ET.fromstring(direct_fetch(feed,timeout=15))
+    items=[]
+    for item in root.findall('./channel/item'):
+        url=(item.findtext('link') or '').strip()
+        title=clean(item.findtext('title'))
+        if urllib.parse.urlsplit(url).scheme!='https' or source(url)!=kind or not re.search(pattern,urllib.parse.urlsplit(url).path,re.I) or not collectible(title) or not appropriate(title):continue
+        try:
+            stamp=parsedate_to_datetime(item.findtext('pubDate')).isoformat()
+        except (ValueError,TypeError,AttributeError):continue
+        if recent(stamp):items.append((stamp,canonical(url),title))
+    items.sort(key=lambda item:publication_time(item[0]),reverse=True)
+    return {u:t for _,u,t in items[:32]}
+def news_feed_candidates():
+    def read(kind):
+        try:
+            items=rss_news(kind)
+            print('rss_discovered',kind,len(items),flush=True)
+            return items
+        except Exception as error:
+            print('rss_failed',kind,error_code(error),flush=True)
+            return {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        return {u:t for group in pool.map(read,NEWS_FEEDS) for u,t in group.items()}
+
 def discover_extra_video_sources():
     def scan(entry):
         kind,(listing,pattern)=entry
@@ -518,7 +549,7 @@ def discover(video_only=False):
                 if re.search(r'Article-[a-f0-9]+|/article/\d+|/content/kan-news/[^/]+/\d+',link):found.append((link,title))
         except Exception as e:print('source_failed',source(url),error_code(e),flush=True)
         return found
-    listing_urls=['https://mobile.mako.co.il/news','https://mobile.mako.co.il/news-israel-elections','https://www.kan.org.il/content/kan-news/','https://www.kan.org.il/content/kan-news/politic/','https://www.c14.co.il/']
+    listing_urls=['https://mobile.mako.co.il/news','https://mobile.mako.co.il/news-israel-elections','https://www.kan.org.il/content/kan-news/','https://www.kan.org.il/content/kan-news/politic/','https://www.c14.co.il/archive/65839','https://www.c14.co.il/']
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         for found in pool.map(scan_listing,listing_urls):
             for link,title in found:add(link,title)
@@ -582,7 +613,11 @@ def discover(video_only=False):
         for channel in YOUTUBE_CHANNELS:
             try:candidates.update(official_youtube(channel))
             except Exception as error:print('source_failed','reshet_youtube',error_code(error),flush=True)
-    if video_only:candidates.update(discover_extra_video_sources())
+    if video_only:
+        candidates.update(discover_extra_video_sources())
+        candidates={**news_feed_candidates(),**candidates}
+        c14=sorted(((u,t) for u,t in candidates.items() if source(u)=='c14' and re.fullmatch(r'/article/\d+/?',urllib.parse.urlsplit(u).path)),key=lambda pair:int(urllib.parse.urlsplit(pair[0]).path.rstrip('/').split('/')[-1]),reverse=True)
+        candidates={**dict(c14),**candidates}
     return candidates
 
 def select_playback(context):
