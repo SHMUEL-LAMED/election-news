@@ -220,26 +220,80 @@ def meta_publication(page):
             if value and publication_time(value[1].strip()) is not None:return value[1].strip()
     return None
 
-def article_metadata(page,kind):
+def schema_types(obj):
+    types=obj.get('@type')
+    return [types] if isinstance(types,str) else types if isinstance(types,list) else []
+
+def same_article(value,url):
+    if isinstance(value,dict):value=value.get('@id') or value.get('url')
+    if not isinstance(value,str) or not url or not value.strip() or value.strip().startswith(('#','?')):return False
+    try:
+        target=urllib.parse.urljoin(url,value)
+        return canonical(target).rstrip('/')==canonical(url).rstrip('/')
+    except ValueError:return False
+
+def page_video(page,url):
+    # Only page-level Open Graph tags on a matching canonical article, never
+    # an iframe, an arbitrary player in the body or a related-story card.
+    head=re.search(r'<head\b[^>]*>(.*?)</head>',page,re.I|re.S)
+    if not head:return []
+    class Meta(HTMLParser):
+        def handle_starttag(self,tag,attrs):
+            if tag!='meta':return
+            a=dict(attrs)
+            fields.setdefault((a.get('property') or '').lower(),[]).append(a.get('content') or '')
+    fields={}
+    Meta().feed(head[1])
+    if not all(same_article(x,url) for x in fields.get('og:url',[''])):return []
+    for prop in ('og:video:secure_url','og:video:url','og:video'):
+        for link in fields.get(prop,[]):
+            u=urllib.parse.urlsplit(link)
+            if u.scheme=='https' and u.hostname and not u.username and not u.password and u.path.lower().endswith('.mp4'):
+                return [{'@type':'VideoObject','contentUrl':link}]
+    return []
+
+def article_metadata(page,kind,url=None):
     objects=list(ld(page))
     page_data=next_data(page).get('props',{}).get('pageProps',{}).get('pageData',{}) if kind=='n12' else {}
     # Some N12 responses publish the article schema only in Next's page data.
     # Never use navigation dates, dateModified, or today's date as publication.
     schema=page_data.get('seo',{}).get('schema',{})
     if isinstance(schema,dict):objects.extend(walk(schema))
-    articles=[x for x in objects if any(t in ['NewsArticle','OpinionNewsArticle','Article'] for t in ([x.get('@type')] if isinstance(x.get('@type'),str) else x.get('@type',[])))]
+    articles=[x for x in objects if any(t in ('NewsArticle','OpinionNewsArticle','Article','ReportageNewsArticle') for t in schema_types(x))]
+    if url and kind in ('kan','kikar','inn','ynet','c14'):
+        matches=[x for x in articles if any(same_article(x.get(k),url) for k in ('url','mainEntityOfPage','@id'))]
+        if matches:articles=matches
+        elif len(articles)>1:raise ValueError('ambiguous_article_metadata')
+        elif articles and isinstance(articles[0].get('url'),str) and articles[0]['url'] and not same_article(articles[0]['url'],url):
+            raise ValueError('article_url_mismatch')
     news=next((x for x in articles if x.get('datePublished')),next(iter(articles),{}))
     title=clean(news.get('headline') or page_data.get('header',{}).get('title',{}).get('text') or next(iter(re.findall(r'<h1\b[^>]*>([\s\S]*?)</h1>',page,re.I)),''))
     date=news.get('datePublished')
-    if not date and kind=='c14':date=meta_publication(page)
+    if not date and kind in ('kan','kikar','inn','ynet','c14'):
+        head=re.search(r'<head\b[^>]*>(.*?)</head>',page,re.I|re.S)
+        if head:date=meta_publication(head[1])
+        elif kind=='c14':date=meta_publication(page)
     if not date and kind=='n12':
         date=page_data.get('header',{}).get('publishDate',{}).get('datetime') or page_data.get('seo',{}).get('publishedTime')
     # Media must belong to the selected article, not another JSON-LD item
     # (recommendations, live players or embedded unrelated stories).
-    owned=list(walk(news.get('video', [])))+list(walk(news.get('audio', [])))
-    # A JSON-LD graph may reference its own player by ID instead of nesting it.
-    ids={x.get('@id') for x in owned if isinstance(x.get('@id'),str)}
-    owned.extend(x for x in objects if x not in owned and x.get('@id') in ids and x.get('@type') in ('VideoObject','AudioObject'))
+    owned=[]
+    for field in ('video','audio','associatedMedia','encoding','subjectOf'):
+        value=news.get(field)
+        for obj in value if isinstance(value,list) else [value]:
+            if isinstance(obj,dict):
+                owned.append(obj)
+                for attr in ('encoding','associatedMedia'):
+                    children=obj.get(attr)
+                    owned.extend(y for y in (children if isinstance(children,list) else [children]) if isinstance(y,dict))
+            elif isinstance(obj,str):owned.append({'@id':obj})
+    ids={x.get('@id') for x in owned if isinstance(x.get('@id'),str) and x.get('@id')}
+    for obj in objects:
+        if obj in owned or not any(t in ('VideoObject','AudioObject') for t in schema_types(obj)):continue
+        if (isinstance(obj.get('@id'),str) and obj['@id'] in ids) or same_article(obj.get('mainEntityOfPage'),url):
+            owned.append(obj)
+    if url and kind in ('kan','kikar','inn','ynet') and not any('VideoObject' in schema_types(o) for o in owned):
+        owned.extend(page_video(page,url))
     return title,date,owned,page_data
 
 def article_page(url,kind):
@@ -251,7 +305,7 @@ def article_page(url,kind):
     for variant in variants:
         try:
             page=fetch(variant).decode()
-            title,date,objects,data=article_metadata(page,kind)
+            title,date,objects,data=article_metadata(page,kind,url)
             if not title or source_failure(page.encode()):raise ValueError('invalid_source_page')
             if kind=='n12' and publication_time(date) is None:
                 # An HTTP 200 homepage/redirect is not a successfully fetched article.
@@ -569,7 +623,7 @@ def article(url):
         return title,media
     media=[]
     for obj in objects:
-        if any(t in ['VideoObject','AudioObject'] for t in ([obj.get('@type')] if isinstance(obj.get('@type'),str) else obj.get('@type',[]))):
+        if any(t in ['VideoObject','AudioObject'] for t in schema_types(obj)):
             if isinstance(obj.get('contentUrl'),str) and urllib.parse.urlsplit(obj['contentUrl']).scheme=='https':media.append(obj['contentUrl'])
             elif kind=='c14' and str(obj.get('embedUrl','')).startswith('https://snippet.univtec.com/'):media.extend(immergo(obj['embedUrl']))
     return title,list(dict.fromkeys(media))
