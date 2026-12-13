@@ -28,6 +28,7 @@ jobs:
           with cf.ThreadPoolExecutor(max_workers=4) as pool:
               il=pool.submit(reshet)
               urls=c.kan_index()
+              print('KAN newest',list(urls)[:2])
               checks=list(pool.map(check,list(urls)[:12]))
               print('KAN',len(urls),'playlists',sum(checks),flush=True)
               if not il.result() or not any(checks):raise SystemExit(1)

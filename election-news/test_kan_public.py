@@ -17,3 +17,6 @@ class Kan(unittest.TestCase):
     def test_fallback(self):
         with patch.object(c,'direct_fetch',side_effect=TimeoutError()),patch.object(k,'listings',return_value={self.url:'title'}):
             self.assertEqual(c.kan_index(),{self.url:'title'})
+    def test_html_timezone(self):
+        page='<meta property="datePublished" content="2026-12-13T01:00:00&#x2B;02:00">'
+        self.assertEqual(c.article_metadata(page,'kan',self.url)[1],'2026-12-13T01:00:00+02:00')

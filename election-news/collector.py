@@ -298,7 +298,7 @@ def article_metadata(page,kind,url=None):
     if kind=='kan' and url and kan_public.episode(url) and not date:
         tag=re.search(r'<meta\b[^>]*property=["\x27]datePublished["\x27][^>]*>',page,re.I)
         value=re.search(r'content=["\x27]([^"\x27]+)',tag[0],re.I) if tag else None
-        if value:date=value[1]
+        if value:date=html.unescape(value[1])
     return title,date,owned,page_data
 
 def article_page(url,kind):
@@ -480,7 +480,7 @@ def kan_index():
         if data.get('source')!='kan' or not isinstance(data.get('links'),dict):raise ValueError('invalid_kan_index')
         links={canonical(u):clean(t) for u,t in list(data['links'].items())[:32] if kan_public.episode(u) and collectible(t)}
         print('kan_israel',len(links),flush=True)
-        if links:return links
+        if links:return dict(sorted(links.items(),key=lambda pair:int(kan_public.episode(pair[0])[1]),reverse=True))
     except Exception as exc:print('kan_israel_failed',error_code(exc),flush=True)
     return kan_public.listings(sys.modules[__name__])
 

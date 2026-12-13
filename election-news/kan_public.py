@@ -2,7 +2,7 @@
 import re,json,urllib.parse,html
 from html.parser import HTMLParser
 
-LISTINGS=('https://www.kan.org.il/lobby/news/','https://www.kan.org.il/content/kan-news/newstv/p-11894/')
+LISTINGS=('https://www.kan.org.il/lobby/newstv/','https://www.kan.org.il/content/kan-news/newstv/p-963853/','https://www.kan.org.il/lobby/news/','https://www.kan.org.il/content/kan-news/newstv/p-11894/')
 PATH=re.compile(r'/content/kan-news/newstv/p-\d+/s\d+/(\d+)/?$')
 def episode(url):
     u=urllib.parse.urlsplit(url)
@@ -39,6 +39,6 @@ def listings(collector):
             for url,title in parser.links:
                 if episode(url):
                     found[collector.canonical(url)]=collector.clean(title)[:250] or 'כאן חדשות'
-                    if len(found)>=32:return found
+                    if len(found)>=128:break
         except Exception as error:print('kan_listing_failed',collector.error_code(error),flush=True)
-    return found
+    return dict(sorted(found.items(),key=lambda pair:int(episode(pair[0])[1]),reverse=True)[:32])
