@@ -3,6 +3,7 @@
 import argparse, base64, concurrent.futures, datetime as dt, html, ipaddress, json
 import os, re, socket, subprocess, tempfile, time, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
+import kan_public,sys
 from http.cookiejar import CookieJar
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -294,6 +295,10 @@ def article_metadata(page,kind,url=None):
             owned.append(obj)
     if url and kind in ('kan','kikar','inn','ynet') and not any('VideoObject' in schema_types(o) for o in owned):
         owned.extend(page_video(page,url))
+    if kind=='kan' and url and kan_public.episode(url) and not date:
+        tag=re.search(r'<meta\b[^>]*property=["\x27]datePublished["\x27][^>]*>',page,re.I)
+        value=re.search(r'content=["\x27]([^"\x27]+)',tag[0],re.I) if tag else None
+        if value:date=value[1]
     return title,date,owned,page_data
 
 def article_page(url,kind):
@@ -445,6 +450,14 @@ def israel_reshet_catalog():
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get('source') != 'reshet' or not isinstance(data.get('items'), dict):
         raise ValueError('invalid_israel_catalog')
+    feed=data.get('feed',{})
+    if isinstance(feed,dict):
+        for link,record in list(feed.items())[:30]:
+            if not isinstance(record,dict) or not isinstance(link,str) or source(link)!='reshet' or urllib.parse.urlsplit(link).netloc!='www.youtube.com':continue
+            title,date=record.get('title'),record.get('publishDate')
+            if collectible(title) and appropriate(title) and recent(date):
+                YOUTUBE_ITEMS[canonical(link)]=clean(title)
+                PUBLICATION_DATES[canonical(link)]=date
     accepted = {}
     for url, item in list(data['items'].items())[:300]:
         if not isinstance(url, str) or not isinstance(item, dict):
@@ -459,6 +472,17 @@ def israel_reshet_catalog():
             continue
         accepted[canonical(url)] = {'title':clean(title),'publishDate':date,'video':{'kalturaId':entry}}
     return accepted
+
+def kan_index():
+    try:
+        raw=direct_fetch(RESHET_ISRAEL_CATALOG.rsplit('/',1)[0]+'/kan',timeout=22)
+        data=json.loads(raw)
+        if data.get('source')!='kan' or not isinstance(data.get('links'),dict):raise ValueError('invalid_kan_index')
+        links={canonical(u):clean(t) for u,t in list(data['links'].items())[:32] if kan_public.episode(u) and collectible(t)}
+        print('kan_israel',len(links),flush=True)
+        if links:return links
+    except Exception as exc:print('kan_israel_failed',error_code(exc),flush=True)
+    return kan_public.listings(sys.modules[__name__])
 
 def discover(video_only=False):
     candidates={}
@@ -507,6 +531,7 @@ def discover(video_only=False):
     reshet_ok=False
     with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
         israel_future=pool.submit(israel_reshet_catalog)
+        if video_only:kan_future=pool.submit(kan_index)
         reshet_jobs=[pool.submit(reshet_listing,path) for path in ['/news/','/news/politics/politics/','/tags/survey/']]
         i24_jobs=[pool.submit(i24_listing,cat) for cat in [None,483,487]]
         for job in i24_jobs:
@@ -535,7 +560,11 @@ def discover(video_only=False):
             print('israel_reshet_catalog',len(israeli_items),flush=True)
         except Exception as error:
             print('source_failed','reshet_israel',error_code(error),flush=True)
-    if not reshet_ok:
+        if video_only:
+            candidates={**kan_future.result(),**candidates}
+        for link,title in YOUTUBE_ITEMS.items():add(link,title)
+        print('israel_feed_count',len(YOUTUBE_ITEMS),flush=True)
+    if not reshet_ok and not YOUTUBE_ITEMS:
         catalog=Path(__file__).with_name('reshet-seed.json')
         if catalog.exists():
             for item in json.loads(catalog.read_text())['items']:
@@ -613,6 +642,8 @@ def article(url):
     # The official election section is an editorial relevance signal too.
     if not collectible(title):raise ValueError('missing_article_title')
     if kind in EXTRA_VIDEO_LISTINGS and not appropriate(title):return title,[]
+    if kind=='kan' and (kan_public.episode(url) or 'data-redge-config' in page):
+        return title,kan_public.videos(page,url)
     if kind=='n12':
         media=[]
         for video in mako_videos(page_data,objects):

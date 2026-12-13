@@ -12,33 +12,23 @@ jobs:
         run: |
           python - <<'PY'
           import collector as c, re, concurrent.futures as cf, urllib.parse as u, json
-          def catalog():
+          def reshet():
               try:
                   data=c.israel_reshet_catalog()
-                  print('ISRAEL count',len(data))
-                  return bool(data)
-              except Exception as e:
-                  print('ISRAEL error',c.error_code(e))
-                  if hasattr(e,'read'):
-                      try: print('ISRAEL details',json.loads(e.read(4096)).get('errors',[])[:4])
-                      except Exception: print('ISRAEL no JSON')
-                  try: print('ISRAEL health',json.loads(c.direct_fetch(c.RESHET_ISRAEL_CATALOG[:-7]+'health')).get('ok'))
-                  except Exception as ex: print('ISRAEL health failed',c.error_code(ex))
-                  return False
-          def inspect(url):
+                  print('ISRAEL reshet',len(data),'official feed',len(c.YOUTUBE_ITEMS),flush=True)
+                  return bool(data or c.YOUTUBE_ITEMS)
+              except Exception as e:print('ISRAEL error',c.error_code(e));return False
+          def check(url):
               try:
-                  page,title,date,objects,_=c.article_page(url,'kan')
-                  markers=re.findall(r'.{0,65}(?:<video|<iframe|\.m3u8|\.mp4|kaltura|videoId|playerId|player-|video-|data-video|youtube\.com/embed|mediaid|brightcove|vodUrl|cdnvideo|<source src=).{0,125}',page,re.I)
-                  tags=list(dict.fromkeys(re.findall(r'(?:class|id)="([^"]*(?:video|player|media|embed|iframe)[^"]*)"',page,re.I)))
-                  print('KAN',u.urlsplit(url).path,len(objects),len(page),tags[:16],flush=True)
-                  if markers:print('META',u.urlsplit(url).path,[re.sub(r'\?[^"\s<>]+','',m) for m in markers[:10]],flush=True)
-                  return bool(objects)
-              except Exception as e: print('KAN error',c.error_code(e))
+                  title,media=c.article(url)
+                  if not media:return False
+                  body=c.fetch(media[0],timeout=10)
+                  return b'#EXTM3U' in body and b'#EXT-X-KEY:' not in body
+              except Exception as e:print('KAN',c.error_code(e),flush=True);return False
           with cf.ThreadPoolExecutor(max_workers=4) as pool:
-              il=pool.submit(catalog)
-              root='https://www.kan.org.il/content/kan-news/'
-              p=c.Links(root);p.feed(c.fetch(root).decode())
-              links=list(dict.fromkeys(c.canonical(x) for x,t in p.links if c.source(x)=='kan' and re.search('/content/kan-news/[^/]+/[0-9]+',x)))
-              checks=list(pool.map(inspect,links[:14]))
+              il=pool.submit(reshet)
+              urls=c.kan_index()
+              checks=list(pool.map(check,list(urls)[:12]))
+              print('KAN',len(urls),'playlists',sum(checks),flush=True)
               if not il.result() or not any(checks):raise SystemExit(1)
           PY
