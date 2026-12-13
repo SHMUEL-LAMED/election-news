@@ -110,6 +110,8 @@ jobs:
         run: |
           echo '::warning::Scheduled Eretz Nehederet archive failed. Continuing with regular news collection.'
           printf '%s\n' '⚠️ ארכיון ארץ נהדרת נכשל; איסוף הכתבות הרגיל ימשיך.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify video filter and audio before delivery
+        run: python -m unittest discover -s election-news -p 'test_women_blur.py' -v
       - name: העלאת כתבות בשמות מקוריים לדרייב וטשטוש לאחר העלאה
         if: >-
           !inputs.eretz_latest &&

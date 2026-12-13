@@ -22,18 +22,23 @@ jobs:
             const now = Date.now();
             const age = t => t ? (now - Date.parse(t))/60000 : 0;
             const workflow_id = 'election-news.yml';
-            const {data} = await github.rest.actions.listWorkflowRuns({...repo,workflow_id,branch:'main',per_page:30});
+            const {data} = await github.rest.actions.listWorkflowRuns({...repo,workflow_id,branch:'main',per_page:100});
             const runs = data.workflow_runs;
             const summary = [];
             const kind = r => r.display_title === 'וידאו וארכיון דרייב' ? 'video' : null;
-            const latest = {};
-            for (const r of runs) if (kind(r) && !latest[kind(r)]) latest[kind(r)] = r;
-            for (const [type,r] of Object.entries(latest)) {
-              if (r.status === 'completed' && r.conclusion === 'failure' && r.run_attempt === 1 && age(r.updated_at) < 90) {
-                await github.rest.actions.reRunWorkflowFailedJobs({...repo,run_id:r.id});
-                summary.push(type + ': restarted failed jobs once, #' + r.run_number);
-                continue;
-              }
+            const video = runs.filter(r=>kind(r));
+            const active = video.filter(r=>r.status !== 'completed');
+            const latest = video[0];
+            if (!active.length && latest && ['failure','timed_out'].includes(latest.conclusion)
+                && latest.run_attempt === 1 && age(latest.updated_at) < 90) {
+              const head = await github.rest.repos.getBranch({...repo,branch:'main'});
+              if (head.data.commit.sha === latest.head_sha) {
+                await github.rest.actions.reRunWorkflowFailedJobs({...repo,run_id:latest.id});
+                summary.push('Retried failed jobs once: #' + latest.run_number);
+              } else summary.push('Newer code exists; not replaying old jobs.');
+            }
+            for (const r of active.length ? active : video.slice(0,1)) {
+              const type = kind(r);
               if (r.status === 'in_progress') {
                 const {data:jobs} = await github.rest.actions.listJobsForWorkflowRun({...repo,run_id:r.id,filter:'latest',per_page:100});
                 const target = jobs.jobs.find(j => j.name === 'video-mail' && j.status === 'in_progress');

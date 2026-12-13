@@ -189,16 +189,11 @@ def make_video(url, destination, deadline=None):
             inputs += ['-user_agent', c.UA, '-rw_timeout', '30000000', '-protocol_whitelist', 'http,https,tcp,tls', '-i', audio]
         maps = ['-map', '0:v:0', '-map', '1:a:0' if audio else '0:a:0']
     blur = os.environ.get('BLUR_WOMEN') == '1'
-    # The local analyzer judges a sharper copy of the same frames; only the small file is delivered.
-    detail = destination.with_suffix('.detail.mp4') if blur and local_engine() else None
     try:
         subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', *inputs, *maps,
                         '-vf', 'scale=w=min(1280\\,iw):h=min(720\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1',
                         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
-                        '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '44100', '-movflags', '+faststart', '-y', str(destination),
-                        *(['-map', '0:v:0', '-an',
-                           '-vf', 'scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1',
-                           '-r', '20', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-y', str(detail)] if detail else [])],
+                        '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '44100', '-movflags', '+faststart', '-y', str(destination)],
                        check=True, capture_output=True, timeout=budget(1200))
         duration = probe(destination)
         if blur:
@@ -210,20 +205,20 @@ def make_video(url, destination, deadline=None):
             filtered = destination.with_suffix('.filtered.mp4')
             def process(remaining):
                 analyze = frame_analyzer(BLUR_ENDPOINT)
-                sanitize_video(destination, filtered, analyze, deadline_seconds=remaining, analysis_source=detail)
+                sanitize_video(destination, filtered, analyze, deadline_seconds=remaining)
                 if hasattr(analyze, 'stats'):
                     print('local_blur_totals', json.dumps(analyze.stats), flush=True)
                 if abs(probe(filtered)-duration) > .3:
                     raise ValueError('blur_duration_mismatch')
                 filtered.replace(destination)
             with ANALYSIS_LOCK:
+                print('filter_start', destination.name, round(duration), flush=True)
                 retry_processing(process, total_seconds=budget(2700))
         return duration
     finally:
         if downloaded:
             downloaded.unlink(missing_ok=True)
-        if detail:
-            detail.unlink(missing_ok=True)
+
 
 
 def recover_video(key, media, destination, deadline):
@@ -504,11 +499,12 @@ def main():
         groups={}
         for url in c.fair_candidates(candidates):groups.setdefault(c.source(url),[]).append(url)
         def resolve_source(entry):
-            kind,urls=entry;found=[];failed=0
+            kind,urls=entry;found=[];failed=0; consecutive=0; rejected=0
             for url in urls:
-                if time.monotonic()-start>1800 or failed>=4:break
+                if time.monotonic()-start>1800 or consecutive>=4:break
                 try:
                     title,media=c.article(url)
+                    consecutive=0
                     if not c.appropriate(title):continue
                     date=c.PUBLICATION_DATES[c.canonical(url)]
                     if not pending and not eligible(date,state):continue
@@ -524,8 +520,14 @@ def main():
                                         queued.add(key)
                                         tasks.append(downloads.submit(deliver, (len(tasks), entry)))
                 except Exception as error:
+                    reason=c.error_code(error)
+                    if not pending and reason in ('stale_or_missing_publication_date','not_public_or_old','not_election_article','content_not_allowed','http_404','http_410'):
+                        rejected+=1
+                        continue
                     failed+=1
-                    print('video_source_failed',kind,c.error_code(error),flush=True)
+                    consecutive+=1
+                    print('video_source_failed',kind,reason,flush=True)
+            print('scan_summary',kind,'rejected',rejected,'errors',failed,flush=True)
             return kind,found,failed
         def download(entry):
             index,(date,key,title,video)=entry
@@ -564,6 +566,7 @@ def main():
             print('drive_complete',count,'confirmed',len(tasks)-count,'deferred',errors,'source_errors',flush=True)
             if os.environ.get('POST_BLUR') == '1':
                 postprocess_archive(mail)
+            if not candidates:raise SystemExit('drive_discovery_failed: no candidates from any source')
             if len(tasks)>count or (errors and not count):
                 raise SystemExit('drive_incomplete: retry unconfirmed items')
             return

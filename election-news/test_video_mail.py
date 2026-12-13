@@ -127,6 +127,17 @@ class VideoDigestTests(unittest.TestCase):
             v.main()
         self.assertEqual(order,urls[::-1])
 
+    def test_old_articles_do_not_hide_a_new_one(self):
+        urls=['https://www.mako.co.il/news/Article-%s.htm'%i for i in range(6)]
+        def article(url):
+            if url!=urls[-1]:raise ValueError('stale_or_missing_publication_date')
+            v.c.PUBLICATION_DATES[v.c.canonical(url)]=dt.datetime.now(dt.timezone.utc).isoformat()
+            return 'כתבה',['media']
+        with patch.object(v.os.sys,'argv',['video_mail.py','--endpoint','https://news.example','--mail-endpoint','https://mail.example']), patch.object(v.c,'worker',return_value={'ok':True}), patch.object(v.c,'discover',return_value=dict.fromkeys(urls)), patch.object(v.c,'article',side_effect=article), patch.object(v,'recover_video',return_value=5), patch.object(v,'archive_ready') as archive, patch.object(v,'postprocess_archive'):
+            v.main()
+        archive.assert_called_once()
+        self.assertEqual(archive.call_args.args[2]['id'],urls[-1])
+
     def test_lost_confirmation_checks_receipt_before_retry(self):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:

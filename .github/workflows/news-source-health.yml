@@ -22,6 +22,10 @@ jobs:
         run: |
           python -m pip install "yt-dlp[default]==2026.12.6"
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg
+      - name: Test filtering and audio on synthetic video
+        run: |
+          python -m pip install 'opencv-python-headless==4.10.0.84'
+          python -m unittest discover -s election-news -p 'test_women_blur.py' -v
       - name: Verify a short public video and audio download from each source
         run: |
           python - <<'PY'
@@ -29,13 +33,13 @@ jobs:
           sys.path.insert(0, 'election-news')
           import collector as c
           import video_mail as v
-          sources = ('n12', 'reshet', 'kan', 'c14', 'i24')
+          sources = ('n12', 'reshet', 'kan', 'c14', 'i24', 'ynet', 'kikar', 'inn')
           results = {}
-          candidates = c.discover()
+          candidates = c.discover(video_only=True)
           for source in sources:
               urls = [u for u in c.fair_candidates(candidates) if c.source(u) == source]
               result = {'source': source, 'candidates': len(urls), 'tested': 0, 'status': 'failed', 'phase': 'discovery', 'error': 'no_current_candidates'}
-              for url in urls[:2]:
+              for url in urls[:4]:
                   result['tested'] += 1
                   result['phase'] = 'metadata'
                   try:
@@ -44,7 +48,7 @@ jobs:
                       if not media:
                           result['error'] = 'no_video_in_article'
                           continue
-                      result['phase'] = 'download'
+                      result['download_attempted'] = True; result['phase'] = 'download'
                       with tempfile.TemporaryDirectory() as tmp:
                           output = pathlib.Path(tmp) / 'probe.mp4'
                           if 'youtube.com/' in media[0]:
@@ -71,4 +75,11 @@ jobs:
               for r in results.values():
                   summary.write('| {source} | {status} | {phase} | {error} | {candidates} | {tested} |\n'.format(**r))
           print('SOURCE_CHECK_COMPLETE ' + json.dumps(results), flush=True)
+          for r in results.values():
+              if r['status'] != 'passed':
+                  print('::warning::Source ' + r['source'] + ' not verified: ' + r['phase'])
+          if not any(r['status']=='passed' for r in results.values()):
+              raise SystemExit('No verified downloads')
+          if any(r['status']!='passed' and r.get('download_attempted') for r in results.values()):
+              raise SystemExit('One or more publisher downloads failed')
           PY

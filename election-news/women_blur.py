@@ -26,12 +26,17 @@ def padded_boxes(boxes, width, height):
 
 def blur_frame(frame, boxes):
     import cv2
+    if not boxes:return frame
     output = frame.copy()
     for x0, y0, x1, y1 in padded_boxes(boxes, frame.shape[1], frame.shape[0]):
         region = output[y0:y1, x0:x1]
         if region.size:
-            # Strong optical blur retains the person rather than deleting or painting over her.
-            output[y0:y1, x0:x1] = cv2.GaussianBlur(region, (0, 0), sigmaX=max(7, (x1-x0)/5), sigmaY=max(7, (y1-y0)/7))
+            # Bound Gaussian kernel cost, preserving the blur radius in original pixels.
+            h, w = region.shape[:2]
+            sw, sh = min(w, 48), min(h, 48)
+            small = cv2.resize(region, (sw, sh), interpolation=cv2.INTER_AREA)
+            blurred = cv2.GaussianBlur(small, (0, 0), sigmaX=max(7,w/5)*sw/w, sigmaY=max(7,h/7)*sh/h)
+            output[y0:y1, x0:x1] = cv2.resize(blurred, (w,h), interpolation=cv2.INTER_LINEAR)
     return output
 
 
@@ -55,6 +60,7 @@ def sanitize_video(source, destination, analyze, deadline_seconds=1500, analysis
             ok, frame = cap.read()
             if not ok:
                 break
+            # Use the exact delivered frame and aspect ratio, not a separately timed 20fps proxy.
             view = frame
             if detail is not None:
                 detail_ok, sharp = detail.read()
@@ -68,6 +74,9 @@ def sanitize_video(source, destination, analyze, deadline_seconds=1500, analysis
             if cut:
                 scene += 1
             previous = gray
+            if hasattr(analyze,'analyze_samples') and max(view.shape[:2])>640:
+                scale = 640/max(view.shape[:2])
+                view = cv2.resize(view, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             if cut or frame_count % stride == 0:
                 encoded_ok, jpg = cv2.imencode('.jpg', view, [cv2.IMWRITE_JPEG_QUALITY, 85])
                 if not encoded_ok:
