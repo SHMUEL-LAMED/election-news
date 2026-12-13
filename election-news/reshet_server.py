@@ -7,6 +7,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urljoin, urlsplit
 import collector
+import kan_public
 
 LISTINGS = ('/news/politics/politics/', '/news/politics/', '/tags/survey/')
 LOCK = threading.Lock()
@@ -69,8 +70,16 @@ def catalog():
                 try: items.update(job.result())
                 except Exception as error:
                     errors.append({'source': jobs[job], 'error': str(error)[:160] if str(error).startswith('listing_unavailable:') else collector.error_code(error)})
-        result = {'source':'reshet','items':items,'errors':errors}
-        if len(errors) < len(LISTINGS):
+        feed={}
+        if not items:
+            for channel in collector.YOUTUBE_CHANNELS:
+                try:
+                    for url,title in collector.official_youtube(channel).items():
+                        if collector.appropriate(title):
+                            feed[url]={'title':title,'publishDate':collector.PUBLICATION_DATES[url]}
+                except Exception as error:errors.append({'source':'official_feed','error':collector.error_code(error)})
+        result = {'source':'reshet','items':items,'feed':feed,'errors':errors}
+        if items or feed:
             CACHE, CACHE_TIME = result, time.monotonic()
         return result
 
@@ -80,7 +89,10 @@ class Handler(BaseHTTPRequestHandler):
             status, payload = 200, {'ok':True,'source':'reshet'}
         elif self.path == '/catalog':
             payload = catalog()
-            status = 502 if len(payload['errors']) == len(LISTINGS) else 200
+            status = 200 if payload['items'] or payload['feed'] else 502
+        elif self.path == '/kan':
+            payload={'source':'kan','links':kan_public.listings(collector)}
+            status=200 if payload['links'] else 502
         else:
             status, payload = 404, {'error':'not_found'}
         raw = json.dumps(payload,ensure_ascii=False).encode()
