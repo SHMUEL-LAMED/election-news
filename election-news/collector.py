@@ -118,6 +118,8 @@ def error_code(error):
         detail=detail.lower()
         for marker,code in [
             ('sign in to confirm','publisher_login_required'),
+            ('not available in your country','publisher_region_restricted'),
+            ('not available from your location','publisher_region_restricted'),
             ('requested format is not available','media_format_unavailable'),
             ('http error 403','media_http_403'),
             ('403 forbidden','media_http_403'),
@@ -464,20 +466,37 @@ def discover_extra_video_sources():
 
 RESHET_ISRAEL_CATALOG = 'https://e138720-cmxktlz4.preview.clientscenter.co.il/catalog'
 
-def israel_reshet_catalog():
-    """Supplement official news-13 discovery; never route another source here."""
+def israel_fetch(route,timeout=35):
+    """Request-driven wakeup for the free Israeli service, shared by both publishers."""
+    base=RESHET_ISRAEL_CATALOG.rsplit('/',1)[0]
     try:
-        raw = direct_fetch(RESHET_ISRAEL_CATALOG, timeout=45)
+        return direct_fetch(base+route,timeout=timeout)
     except urllib.error.HTTPError as error:
-        if error.code != 503:raise
+        if error.code not in (502,503,504):raise
         error.close()
-        # Hobby instances may sleep. Use the provider's ordinary request-based wakeup.
-        # No artificial keepalive: only wake when real collection needs the catalog.
-        print('israel_reshet_wakeup',flush=True)
-        try:direct_fetch(RESHET_ISRAEL_CATALOG.rsplit('/',1)[0]+'/health', timeout=20)
-        except (urllib.error.URLError,TimeoutError,ValueError):pass
-        time.sleep(8)
-        raw=direct_fetch(RESHET_ISRAEL_CATALOG,timeout=45)
+    # Do not keep a free service artificially awake. This retry occurs only
+    # in response to an actual catalog request, including a timed cold start.
+    print('israel_service_wakeup',route,flush=True)
+    deadline=time.monotonic()+75
+    last=None
+    for delay in (0,5,10,15):
+        if delay:time.sleep(delay)
+        try:
+            remaining=deadline-time.monotonic()
+            if remaining<=0:break
+            health=json.loads(direct_fetch(base+'/health',timeout=min(15,remaining)))
+            if not isinstance(health,dict) or health.get('ok') is not True:
+                raise ValueError('israel_unhealthy')
+            return direct_fetch(base+route,timeout=timeout)
+        except (urllib.error.URLError,TimeoutError,ValueError) as error:
+            if isinstance(error,urllib.error.HTTPError) and error.code not in (502,503,504):raise
+            last=error
+    if last:raise last
+    raise TimeoutError('israel_wakeup_timeout')
+
+def israel_reshet_catalog():
+    """Supplement official news-13 discovery."""
+    raw=israel_fetch('/catalog',timeout=45)
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get('source') != 'reshet' or not isinstance(data.get('items'), dict):
         raise ValueError('invalid_israel_catalog')
@@ -508,7 +527,7 @@ KAN_PAGES={}
 def kan_index():
     KAN_PAGES.clear()
     try:
-        raw=direct_fetch(RESHET_ISRAEL_CATALOG.rsplit('/',1)[0]+'/kan',timeout=22)
+        raw=israel_fetch('/kan',timeout=45)
         data=json.loads(raw)
         if data.get('source')!='kan' or not isinstance(data.get('links'),dict):raise ValueError('invalid_kan_index')
         links={canonical(u):clean(t) for u,t in list(data['links'].items())[:32] if kan_public.episode(u) and collectible(t)}
