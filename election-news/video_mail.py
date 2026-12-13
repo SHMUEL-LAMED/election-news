@@ -398,6 +398,36 @@ def upload_archive(endpoint, batch, number, path):
     raise ValueError('upload_completion_missing')
 
 
+def archive_ready(mail, clip, item):
+    # The bridge permits only one pending manifest. Retry the same ID, not a new batch.
+    with tempfile.TemporaryDirectory(dir=clip.parent) as temp:
+        parts = split_digest([clip], Path(temp))
+        if len(parts) != 1:
+            raise ValueError('expected_whole_video')
+        body = json.dumps({'items':[item], 'parts':1, 'partTitles':part_titles(parts,[item]),
+                           'partChannels':part_channels(parts,[item]), 'partItemIndices':[0]},
+                          ensure_ascii=False).encode()
+        batch = None
+        for attempt in range(3):
+            try:
+                if batch is None:
+                    batch = c.worker(mail, '/news-video/start', body, {'Content-Type':'application/json'})
+                if batch.get('delivery', 'drive-only') != 'drive-only':
+                    raise ValueError('drive_only_required')
+                result = upload_archive(mail, batch, 1, parts[0])
+                if result.get('ok') and not result.get('staged') and (result.get('archived') or result.get('existing') or result.get('complete') or str(result.get('gmailId','')).startswith('drive:')):
+                    print('video_archived', c.source(item['id']), flush=True)
+                    return
+                raise ValueError('archive_not_confirmed')
+            except Exception:
+                if attempt == 2:
+                    raise
+                time.sleep(5 if attempt == 0 else 65)
+                state = c.worker(mail, '/news-video/state')
+                if any(entry['id'] == item['id'] for entry in state.get('sent', [])):
+                    return
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--endpoint', required=True)
@@ -485,17 +515,18 @@ def main():
                     for index,video in enumerate(media):
                         key=url+('#media='+str(index) if index else '')
                         if video and key not in sent and (required is None or key in required):
-                            found.append((date,key,title,video))
+                            entry = (date,key,title,video)
+                            if pending:
+                                found.append(entry)
+                            else:
+                                with guard:
+                                    if key not in queued:
+                                        queued.add(key)
+                                        tasks.append(downloads.submit(deliver, (len(tasks), entry)))
                 except Exception as error:
                     failed+=1
                     print('video_source_failed',kind,c.error_code(error),flush=True)
             return kind,found,failed
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            results=list(pool.map(resolve_source,groups.items()))
-        resolved=[]
-        for kind,found,failed in results:
-            resolved.extend(found);source_failures[kind]=failed;failures+=failed
-        order = (lambda x: pinned[x[1]][0]) if pending else (lambda x: (c.publication_time(x[0]), x[1]))
         def download(entry):
             index,(date,key,title,video)=entry
             if time.monotonic()-start>5400:return None
@@ -507,6 +538,41 @@ def main():
             except Exception as error:
                 print('video_download_failed',c.source(key),c.error_code(error),flush=True)
                 return None
+        if not pending:
+            guard, bridge = threading.Lock(), threading.Lock()
+            queued, tasks = set(), []
+            def deliver(entry):
+                ready = download(entry)
+                if not ready:
+                    return False
+                path, item = ready
+                try:
+                    with bridge:
+                        archive_ready(mail, path, item)
+                    return True
+                except Exception as error:
+                    print('::warning::archive_upload_deferred', c.error_code(error), flush=True)
+                    return False
+                finally:
+                    path.unlink(missing_ok=True)
+            # Submit each candidate as soon as its own metadata is available.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as downloads:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                    stats = list(pool.map(resolve_source,groups.items()))
+                count = sum(task.result() for task in tasks)
+            errors = sum(n for _,_,n in stats)
+            print('drive_complete',count,'confirmed',len(tasks)-count,'deferred',errors,'source_errors',flush=True)
+            if os.environ.get('POST_BLUR') == '1':
+                postprocess_archive(mail)
+            if len(tasks)>count or (errors and not count):
+                raise SystemExit('drive_incomplete: retry unconfirmed items')
+            return
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results=list(pool.map(resolve_source,groups.items()))
+        resolved=[]
+        for kind,found,failed in results:
+            resolved.extend(found);source_failures[kind]=failed;failures+=failed
+        order = (lambda x: pinned[x[1]][0]) if pending else (lambda x: (c.publication_time(x[0]), x[1]))
         # Two downloads can overlap; the shared local analysis engine remains serialized.
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             for result in pool.map(download,enumerate(sorted(resolved,key=order))):

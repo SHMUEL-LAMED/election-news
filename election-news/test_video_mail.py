@@ -97,7 +97,7 @@ class VideoDigestTests(unittest.TestCase):
             if path == '/news-video/backfill': return {'ok': True, 'more': False, 'archived': 0}
             if path == '/news-video/start': return {'id': 'batch', 'parts': 1, 'sent': []}
             delivered.append(path)
-            return {'ok': True, 'gmailId': 'sent'}
+            return {'ok': True, 'archived': True, 'complete': True}
         def video(url, dest, deadline=None):
             dest.write_bytes(b'test')
             return 1
@@ -106,6 +106,35 @@ class VideoDigestTests(unittest.TestCase):
         self.assertEqual(len([x for x in attempts if 'mako.co.il' in x]), 4)
         self.assertIn(good, attempts)
         self.assertEqual(delivered, ['/news-video/part/batch/1'])
+
+    def test_ready_video_does_not_wait_for_slow_download(self):
+        import threading
+        fast_done = threading.Event()
+        urls = ['https://www.mako.co.il/news/Article-'+x+'.htm' for x in ('slow','fast')]
+        order = []
+        def article(url):
+            v.c.PUBLICATION_DATES[v.c.canonical(url)] = dt.datetime.now(dt.timezone.utc).isoformat()
+            return 'כתבה', [url]
+        def recover(key, video, path, deadline):
+            if key == urls[0] and not fast_done.wait(3):
+                raise RuntimeError('ready clip blocked')
+            path.write_bytes(b'video')
+            return 1
+        def archive(mail, path, item):
+            order.append(item['id'])
+            if item['id']==urls[1]:fast_done.set()
+        with patch.object(v.os.sys,'argv',['video_mail.py','--endpoint','https://news.example','--mail-endpoint','https://mail.example']), patch.object(v.c,'worker',return_value={'ok':True}), patch.object(v.c,'discover',return_value=dict.fromkeys(urls)), patch.object(v.c,'fair_candidates',return_value=urls+urls), patch.object(v.c,'article',side_effect=article), patch.object(v,'recover_video',side_effect=recover), patch.object(v,'archive_ready',side_effect=archive), patch.object(v,'postprocess_archive'):
+            v.main()
+        self.assertEqual(order,urls[::-1])
+
+    def test_lost_confirmation_checks_receipt_before_retry(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            clip=Path(folder)/'clip.mp4'
+            item={'id':'https://www.mako.co.il/news/Article-a.htm','title':'כתבה'}
+            with patch.object(v,'split_digest',return_value=[clip]), patch.object(v.c,'worker',side_effect=[{'id':'batch','delivery':'drive-only'},{'sent':[item]}]), patch.object(v,'upload_archive',side_effect=TimeoutError) as upload, patch.object(v.time,'sleep'):
+                v.archive_ready('https://mail.example',clip,item)
+                upload.assert_called_once()
 
     def test_articles_remain_separate_attachments(self):
         import tempfile
