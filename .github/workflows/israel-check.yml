@@ -17,9 +17,12 @@ jobs:
               try:
                   data=c.israel_reshet_catalog()
                   print('ISRAEL reshet',len(data),'official feed',len(c.YOUTUBE_ITEMS),flush=True)
-                  return bool(data or c.YOUTUBE_ITEMS)
+                  c.RESHET_ITEMS.update(data)
+                  checks=[check(url,'RESHET') for url in list(data)[:4]]
+                  print('ISRAEL Reshet actual readable videos',sum(checks),flush=True)
+                  return any(checks)
               except Exception as e:print('ISRAEL error',c.error_code(e));return False
-          def check(url):
+          def check(url,label="KAN"):
               try:
                   phase='page'
                   title,media=c.article(url)
@@ -29,18 +32,20 @@ jobs:
                   v,a=vm.video_inputs(media[0])
                   phase='segment'
                   for stream in filter(None,[v,a]):
-                      segment=next(x.strip() for x in c.fetch(stream,timeout=10).decode().splitlines() if x.strip() and not x.startswith('#'))
-                      link=u.urljoin(stream,segment)
+                      link=stream
+                      if '.m3u8' in u.urlsplit(stream).path:
+                          segment=next(x.strip() for x in c.fetch(stream,timeout=10).decode().splitlines() if x.strip() and not x.startswith('#'))
+                          link=u.urljoin(stream,segment)
                       c.public_url(link)
                       if len(c.direct_fetch(link,{'Range':'bytes=0-4095'},timeout=12))<188:return False
                   return True
-              except Exception as e:print('KAN',phase,c.error_code(e),flush=True);return False
+              except Exception as e:print(label,phase,c.error_code(e),flush=True);return False
           with cf.ThreadPoolExecutor(max_workers=4) as pool:
               il=pool.submit(reshet)
               urls=c.kan_index()
               print('KAN newest',list(urls)[:2])
               checks=list(pool.map(check,list(urls)[:12]))
-              print('ISRAEL Kan checks',json.loads(c.direct_fetch(c.RESHET_ISRAEL_CATALOG.rsplit('/',1)[0]+'/kan-health',timeout=60)).get('checks'))
+              print('ISRAEL Kan checks',json.loads(c.israel_fetch('/kan-health',timeout=60)).get('checks'))
               print('KAN',len(urls),'readable segments',sum(checks),flush=True)
               if not il.result() or not any(checks):raise SystemExit(1)
           PY
