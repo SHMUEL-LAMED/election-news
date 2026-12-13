@@ -473,13 +473,21 @@ def israel_reshet_catalog():
         accepted[canonical(url)] = {'title':clean(title),'publishDate':date,'video':{'kalturaId':entry}}
     return accepted
 
+KAN_PAGES={}
 def kan_index():
+    KAN_PAGES.clear()
     try:
         raw=direct_fetch(RESHET_ISRAEL_CATALOG.rsplit('/',1)[0]+'/kan',timeout=22)
         data=json.loads(raw)
         if data.get('source')!='kan' or not isinstance(data.get('links'),dict):raise ValueError('invalid_kan_index')
         links={canonical(u):clean(t) for u,t in list(data['links'].items())[:32] if kan_public.episode(u) and collectible(t)}
-        print('kan_israel',len(links),flush=True)
+        pages=data.get('pages',{})
+        if isinstance(pages,dict):
+            for key in links:
+                frag=pages.get(key)
+                if isinstance(frag,str) and len(frag)<80000 and kan_public.videos(frag,key):
+                    KAN_PAGES[key]=frag
+        print('kan_israel',len(links),'metadata',len(KAN_PAGES),flush=True)
         if links:return dict(sorted(links.items(),key=lambda pair:int(kan_public.episode(pair[0])[1]),reverse=True))
     except Exception as exc:print('kan_israel_failed',error_code(exc),flush=True)
     return kan_public.listings(sys.modules[__name__])
@@ -633,6 +641,13 @@ def article(url):
         title=x.get('title') or j['PageMeta']['title']
         if not collectible(title):return title,[]
         entry=(x.get('video') or {}).get('kalturaId');return clean(title),kaltura(entry) if entry else []
+    if kind=='kan' and url in KAN_PAGES:
+        frag=KAN_PAGES[url]
+        title,date,_,_=article_metadata(frag,kind,url)
+        if title and publication_time(date):
+            remember_date(url,date)
+            if not collectible(title):raise ValueError('missing_article_title')
+            return title,kan_public.videos(frag,url)
     page,title,date,objects,page_data=article_page(url,kind)
     if kind=='c14' and publication_time(date) is None:
         # Shows which page shape lacks a date, so the next change can be made from evidence.
