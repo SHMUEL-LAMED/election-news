@@ -55,20 +55,17 @@ class VideoDigestTests(unittest.TestCase):
                 patch.object(v.subprocess, 'run'), \
                 patch.object(v, 'probe', return_value=600), \
                 patch.object(v, 'frame_analyzer') as analyzer:
-            # 600 seconds of video need about 970 seconds of work; only 300 are left.
+            # 600 seconds of video need at least 720 seconds of work; only 300 are left.
             deadline = v.time.monotonic() + 300
             with self.assertRaisesRegex(ValueError, 'blur_time_budget_exceeded'):
                 v.make_video('https://cdn.example/v.mp4', Path(tmp) / 'clip.mp4', deadline=deadline)
             analyzer.assert_not_called()
 
-    def test_blur_rate_follows_clips_of_this_run(self):
-        with patch.object(v, 'BLUR_SECONDS_PER_VIDEO_SECOND', 1.4):
-            self.assertTrue(v.blur_fits(1000, 1700))
-            v.learn_blur_rate(100, 300)  # this run is slower: 3 seconds per second
-            self.assertAlmostEqual(v.BLUR_SECONDS_PER_VIDEO_SECOND, 2.2)
-            self.assertFalse(v.blur_fits(1000, 1700))
-            v.learn_blur_rate(5, 1000)  # too short to measure
-            self.assertAlmostEqual(v.BLUR_SECONDS_PER_VIDEO_SECOND, 2.2)
+    def test_long_clip_still_gets_its_turn_when_time_allows(self):
+        # A 25-minute clip fits in the 45-minute per-clip budget at the fastest rate seen.
+        self.assertTrue(v.blur_fits(1519, 2700))
+        # A 14-minute clip that would start with 9 minutes left is skipped.
+        self.assertFalse(v.blur_fits(849, 540))
 
     def test_rate_limit_uses_longer_bounded_backoff(self):
         with patch.object(v.time, 'sleep') as sleep:

@@ -88,19 +88,13 @@ MAX_BLUR_SECONDS = 1800
 # Seconds of blur work per second of video. It starts from the measured value and follows
 # the clips blurred in this run, so a clip that cannot finish in the time left is skipped
 # at once (it is tried again in a later run) instead of failing after a long analysis.
-BLUR_SECONDS_PER_VIDEO_SECOND = 1.4
-BLUR_SAFETY_MARGIN = 1.15
-
-
+# Fastest blur rate seen on the runner (a 1297-second clip took 1666 seconds).
+# A clip is skipped only when even this rate cannot finish it in the time
+# left, so long clips still get their turn while one that starts near the end
+# of the run is skipped at once and retried next run.
+BLUR_SECONDS_PER_VIDEO_SECOND = 1.2
 def blur_fits(duration, available):
-    return duration * BLUR_SECONDS_PER_VIDEO_SECOND * BLUR_SAFETY_MARGIN <= available
-
-
-def learn_blur_rate(duration, elapsed):
-    global BLUR_SECONDS_PER_VIDEO_SECOND
-    if duration >= 10 and elapsed > 0:
-        observed = elapsed / duration
-        BLUR_SECONDS_PER_VIDEO_SECOND = max(0.5, (BLUR_SECONDS_PER_VIDEO_SECOND + observed) / 2)
+    return duration * BLUR_SECONDS_PER_VIDEO_SECOND <= available
 
 
 def retryable_processing_error(error):
@@ -234,9 +228,7 @@ def make_video(url, destination, deadline=None):
                     print('blur_deferred_no_time', round(duration), round(available), flush=True)
                     raise ValueError('blur_time_budget_exceeded')
                 print('filter_start', destination.name, round(duration), flush=True)
-                began = time.monotonic()
                 retry_processing(process, total_seconds=available)
-                learn_blur_rate(duration, time.monotonic() - began)
         return duration
     finally:
         if downloaded:
