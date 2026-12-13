@@ -9,11 +9,17 @@ from urllib.parse import urljoin, urlsplit
 import collector
 import kan_public
 
-LISTINGS = ('/news/politics/politics/', '/news/politics/', '/tags/survey/')
+LISTINGS = ('/news/politics/politics/page/1/', '/news/politics/politics/', '/news/politics/', '/news/')
+# Bound simultaneous large HTML reads on the small shared server.
+FETCH_SLOTS=threading.BoundedSemaphore(2)
+def read_public(url,timeout=8):
+    with FETCH_SLOTS:
+        return collector.direct_fetch(url,timeout=timeout)
 LOCK = threading.Lock()
 CACHE = None
 CACHE_TIME = 0
 KAN_CHECK = None
+KAN_PROBE_LOCK=threading.Lock()
 
 def listing_objects(path):
     # Read the publisher's public pages first, including changed Next.js schemas.
@@ -22,7 +28,7 @@ def listing_objects(path):
     for host in ('13tv.co.il','www.13tv.co.il'):
         for suffix in (path, '/qdata'+path+'?qdata=json'):
             try:
-                body = collector.direct_fetch('https://'+host+suffix,timeout=8)
+                body = read_public('https://'+host+suffix,timeout=8)
                 if collector.source_failure(body):
                     raise ValueError('source_access_error')
                 page = body.decode('utf-8')
@@ -65,7 +71,7 @@ def catalog():
         if CACHE is not None and time.monotonic()-CACHE_TIME < 120:
             return CACHE
         items, errors = {}, []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             jobs = {pool.submit(scan,p): p for p in LISTINGS}
             for job in concurrent.futures.as_completed(jobs):
                 try: items.update(job.result())
@@ -93,33 +99,34 @@ def kan_catalog():
         links=kan_public.listings(collector)
         def snippet(url):
             try:
-                page=collector.direct_fetch(url,timeout=7).decode()
+                page=read_public(url,timeout=7).decode()
                 if not kan_public.videos(page,url):return ''
                 tags=re.findall(r'<meta\b[^>]*>|<h1\b[^>]*>.*?</h1>|<script\b[^>]*(?:data-redge-config|application/ld\+json)[^>]*>.*?</script>',page,re.S|re.I)
                 fragment='\n'.join(tags)
                 if len(fragment)<80000:return fragment
             except Exception as e:print('kan_metadata',collector.error_code(e))
             return ''
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             urls=list(links)[:12]
             pages={u:v for u,v in zip(urls,pool.map(snippet,urls)) if v}
         result={'source':'kan','links':links,'pages':pages}
         if pages:KAN_CACHE=(time.monotonic(),result)
+        elif KAN_CACHE and time.monotonic()-KAN_CACHE[0]<900:return KAN_CACHE[1]
         return result
 
 def kan_probe():
-    def check(url):
-        try:
-            page=collector.direct_fetch(url,timeout=10).decode()
-        except Exception as exc:return 'article_'+collector.error_code(exc)
+    # Reuse verified article metadata rather than downloading all index pages
+    # a second time simultaneously with the production catalog.
+    data=kan_catalog()
+    def check(entry):
+        url,page=entry
         urls=kan_public.videos(page,url)
         if not urls:return 'no_public_vod'
         try:
-            raw=collector.direct_fetch(urls[0],timeout=10)
+            raw=read_public(urls[0],timeout=10)
             return 'playlist' if raw.startswith(b'#EXTM3U') and b'#EXT-X-KEY:' not in raw else 'unsupported'
         except Exception as exc:return 'playlist_'+collector.error_code(exc)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        return list(pool.map(check,list(kan_public.listings(collector))[:3]))
+    return [check(entry) for entry in list(data['pages'].items())[:3]]
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -129,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = catalog()
             status = 200 if payload['items'] or payload['feed'] else 502
         elif self.path == '/kan-health':
-            with LOCK:
+            with KAN_PROBE_LOCK:
                 global KAN_CHECK
                 if not KAN_CHECK or time.monotonic()-KAN_CHECK[0]>600:
                     KAN_CHECK=(time.monotonic(),kan_probe())
