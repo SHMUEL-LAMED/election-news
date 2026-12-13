@@ -84,6 +84,29 @@ def catalog():
             CACHE, CACHE_TIME = result, time.monotonic()
         return result
 
+KAN_CACHE=None
+KAN_LOCK=threading.Lock()
+def kan_catalog():
+    global KAN_CACHE
+    with KAN_LOCK:
+        if KAN_CACHE and time.monotonic()-KAN_CACHE[0]<300:return KAN_CACHE[1]
+        links=kan_public.listings(collector)
+        def snippet(url):
+            try:
+                page=collector.direct_fetch(url,timeout=7).decode()
+                if not kan_public.videos(page,url):return ''
+                tags=re.findall(r'<meta\b[^>]*>|<h1\b[^>]*>.*?</h1>|<script\b[^>]*(?:data-redge-config|application/ld\+json)[^>]*>.*?</script>',page,re.S|re.I)
+                fragment='\n'.join(tags)
+                if len(fragment)<80000:return fragment
+            except Exception as e:print('kan_metadata',collector.error_code(e))
+            return ''
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            urls=list(links)[:12]
+            pages={u:v for u,v in zip(urls,pool.map(snippet,urls)) if v}
+        result={'source':'kan','links':links,'pages':pages}
+        if pages:KAN_CACHE=(time.monotonic(),result)
+        return result
+
 def kan_probe():
     def check(url):
         try:
@@ -112,7 +135,7 @@ class Handler(BaseHTTPRequestHandler):
                     KAN_CHECK=(time.monotonic(),kan_probe())
                 status,payload=200,{'checks':KAN_CHECK[1]}
         elif self.path == '/kan':
-            payload={'source':'kan','links':kan_public.listings(collector)}
+            payload=kan_catalog()
             status=200 if payload['links'] else 502
         else:
             status, payload = 404, {'error':'not_found'}
