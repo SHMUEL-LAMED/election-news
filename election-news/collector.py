@@ -119,6 +119,9 @@ def error_code(error):
         for marker,code in [
             ('sign in to confirm','publisher_login_required'),
             ('not available in your country','publisher_region_restricted'),
+            ('not available in your region','publisher_region_restricted'),
+            ('not made this video available','publisher_region_restricted'),
+            ('not available in your geographic','publisher_region_restricted'),
             ('not available from your location','publisher_region_restricted'),
             ('requested format is not available','media_format_unavailable'),
             ('http error 403','media_http_403'),
@@ -264,7 +267,7 @@ def article_metadata(page,kind,url=None):
     schema=page_data.get('seo',{}).get('schema',{})
     if isinstance(schema,dict):objects.extend(walk(schema))
     articles=[x for x in objects if any(t in ('NewsArticle','OpinionNewsArticle','Article','ReportageNewsArticle') for t in schema_types(x))]
-    if url and kind in ('kan','kikar','inn','ynet','c14'):
+    if url and kind in ('n12','kan','kikar','inn','ynet','c14'):
         matches=[x for x in articles if any(same_article(x.get(k),url) for k in ('url','mainEntityOfPage','@id'))]
         if matches:articles=matches
         elif len(articles)>1:raise ValueError('ambiguous_article_metadata')

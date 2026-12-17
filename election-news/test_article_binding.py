@@ -25,3 +25,9 @@ class BindingTests(unittest.TestCase):
         title,date,owned,_=self.parse([{'@type':'VideoObject','contentUrl':'https://cdn.example/bad.mp4'}],'<meta property="article:modified_time" content="2026-12-13">')
         self.assertIsNone(date)
         self.assertEqual(owned,[])
+
+    def test_n12_rejects_other_article_even_when_schema_has_fresh_date(self):
+        url='https://www.mako.co.il/news/Article-abcd.htm'
+        page='<script type="application/ld+json">'+json.dumps({'@type':'NewsArticle','url':'https://www.mako.co.il/news/Article-aaaa.htm','headline':'Other','datePublished':'2026-12-17T12:00:00Z'})+'</script>'
+        with self.assertRaisesRegex(ValueError,'article_url_mismatch'):
+            c.article_metadata(page,'n12',url)

@@ -38,6 +38,21 @@ class WomenBlurTests(unittest.TestCase):
                 w.sanitize_video(source, bad, lambda frames: {'policy':w.POLICY,'frames':[]})
             self.assertFalse(bad.exists())
 
+    def test_longer_video_track_is_not_cut_at_audio_end(self):
+        try:
+            import cv2
+        except ImportError:
+            self.skipTest('video integration dependencies are installed in the video job')
+        with tempfile.TemporaryDirectory() as tmp:
+            source, out = Path(tmp)/'source.mp4', Path(tmp)/'filtered.mp4'
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x96:rate=20:duration=2','-f','lavfi','-i','sine=frequency=440:duration=1','-c:v','libx264','-c:a','aac',str(source)],check=True)
+            def analyze(frames):
+                return {'policy':w.POLICY,'frames':[{'index':i,'boxes':[[0,0,1000,450]]} for i in range(len(frames))]}
+            result = w.sanitize_video(source,out,analyze)
+            self.assertEqual(result['frames'],40)
+            from video_mail import probe
+            self.assertAlmostEqual(probe(out),probe(source),delta=.1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -99,7 +99,7 @@ def blur_fits(duration, available):
 
 def retryable_processing_error(error):
     text = str(error)
-    return not ('budget_exceeded' in text or 'too_long' in text)
+    return not ('budget_exceeded' in text or 'too_long' in text or 'blur_duration_mismatch' in text)
 
 
 def retry_processing(operation, attempts=3, total_seconds=1500):
@@ -203,7 +203,9 @@ def make_video(url, destination, deadline=None):
     try:
         subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', *inputs, *maps,
                         '-vf', 'scale=w=min(1280\\,iw):h=min(720\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1',
-                        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
+                        # OpenCV reads a frame sequence at one rate; preserve the full timeline
+                        # by normalizing variable frame rate inputs before any blur analysis.
+                        '-fps_mode', 'cfr', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
                         '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '44100', '-movflags', '+faststart', '-y', str(destination)],
                        check=True, capture_output=True, timeout=budget(1200))
         duration = probe(destination)
@@ -219,7 +221,9 @@ def make_video(url, destination, deadline=None):
                 sanitize_video(destination, filtered, analyze, deadline_seconds=remaining)
                 if hasattr(analyze, 'stats'):
                     print('local_blur_totals', json.dumps(analyze.stats), flush=True)
-                if abs(probe(filtered)-duration) > .3:
+                filtered_duration = probe(filtered)
+                if abs(filtered_duration-duration) > .3:
+                    print('blur_duration_mismatch', round(duration,3), round(filtered_duration,3), flush=True)
                     raise ValueError('blur_duration_mismatch')
                 filtered.replace(destination)
             with ANALYSIS_LOCK:
@@ -255,6 +259,10 @@ def recover_video(key, media, destination, deadline):
             print('video_download_retry', c.source(article_url), attempt + 2, flush=True)
             time.sleep(delay)
             try:
+                # A cached Israeli catalog can contain the very URL that just expired.
+                # Refresh its own article rather than downloading that cached URL again.
+                if c.source(article_url) == 'kan':
+                    c.KAN_PAGES.pop(c.canonical(article_url), None)
                 _, refreshed = c.article(article_url)
                 if media_index < len(refreshed) and refreshed[media_index]:
                     media = refreshed[media_index]
@@ -557,6 +565,11 @@ def main():
                     date=c.PUBLICATION_DATES[c.canonical(url)]
                     if not pending and not eligible(date,state):continue
                     for index,video in enumerate(media):
+                        if video is None:
+                            # Missing player metadata is a real unresolved item, not
+                            # a text-only article. Keep scanning other videos and report it.
+                            failed+=1
+                            print('video_metadata_unresolved',kind,index,flush=True)
                         key=url+('#media='+str(index) if index else '')
                         if video and key not in sent and (required is None or key in required):
                             entry = (date,key,title,video)

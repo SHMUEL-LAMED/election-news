@@ -34,6 +34,34 @@ class VideoDigestTests(unittest.TestCase):
             self.assertEqual(process.call_count, 1)
             sleep.assert_not_called()
 
+    def test_permanent_duration_mismatch_does_not_repeat_full_blur(self):
+        from unittest.mock import Mock
+        process = Mock(side_effect=ValueError('blur_duration_mismatch'))
+        with self.assertRaisesRegex(ValueError, 'blur_duration_mismatch'):
+            v.retry_processing(process)
+        process.assert_called_once()
+
+    def test_expired_kan_video_refreshes_article_not_cached_catalog(self):
+        import tempfile
+        import urllib.error
+        url='https://www.kan.org.il/content/kan-news/newstv/p-123/s1/98765/'
+        key=v.c.canonical(url)
+        stale=urllib.error.HTTPError('https://media.example/stale', 404, 'expired', {}, None)
+        def article(url):
+            self.assertNotIn(key,v.c.KAN_PAGES)
+            return 'title',['https://media.example/fresh']
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(v.c.KAN_PAGES,{key:'cached old player'}), patch.object(v,'make_video',side_effect=[stale,12]) as make, patch.object(v.c,'article',side_effect=article), patch.object(v.time,'sleep'):
+            result=v.recover_video(url,'https://media.example/stale',Path(tmp)/'clip.mp4',v.time.monotonic()+60)
+            self.assertEqual(result,12)
+            self.assertEqual(make.call_args.args[0],'https://media.example/fresh')
+
+    def test_cfr_normalization_is_used_before_blur(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(v.os.environ,{'BLUR_WOMEN':'0'}), patch.object(v,'video_inputs',return_value=('https://media.example/v.mp4',None)), patch.object(v.subprocess,'run') as run, patch.object(v,'probe',return_value=12):
+            self.assertEqual(v.make_video('https://media.example/v.mp4',Path(tmp)/'video.mp4'),12)
+            cmd=run.call_args.args[0]
+            self.assertEqual(cmd[cmd.index('-fps_mode')+1],'cfr')
+
     def test_clip_too_long_is_rejected_before_blurring(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp, \

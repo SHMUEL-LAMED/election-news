@@ -134,7 +134,9 @@ def sanitize_video(source, destination, analyze, deadline_seconds=1500, analysis
     command = ['ffmpeg', '-nostdin', '-v', 'error', '-f', 'rawvideo', '-pixel_format', 'bgr24', '-video_size', f'{width}x{height}',
                '-framerate', str(fps), '-i', 'pipe:0', '-i', str(source), '-map', '0:v:0', '-map', '1:a:0',
                '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22',
-               '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-shortest', '-movflags', '+faststart', '-y', str(destination)]
+               # Do not truncate the longer stream when a publisher has unequal
+               # audio/video track durations. Every decoded video frame is still filtered.
+               '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', '-y', str(destination)]
     process = None
     try:
         with tempfile.TemporaryFile() as errors:
