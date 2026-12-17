@@ -73,11 +73,18 @@ class RecoveryTests(unittest.TestCase):
 
 class ReshetRecoveryTests(unittest.TestCase):
     def test_reshet_alternate_official_host(self):
-        error=collector.urllib.error.HTTPError('https://13tv.co.il',403,'blocked',{},None)
+        error=collector.urllib.error.HTTPError('https://13tv.co.il',502,'unavailable',{},None)
         body=collector.json.dumps({'PageMeta':{'title':'סקרים'},'Content':{'Item':{'title':'סקר'}}}).encode()
         with patch.object(collector,'fetch',side_effect=[error,body]) as fetch:
             self.assertEqual(collector.reshet_data('https://13tv.co.il/tags/survey/')['PageMeta']['title'],'סקרים')
             self.assertEqual('https://www.13tv.co.il/tags/survey/',fetch.call_args.args[0])
+
+    def test_reshet_does_not_retry_access_denied(self):
+        error=collector.urllib.error.HTTPError('https://13tv.co.il',403,'blocked',{},None)
+        with patch.object(collector,'fetch',side_effect=error) as fetch:
+            with self.assertRaises(collector.urllib.error.HTTPError):
+                collector.reshet_data('https://13tv.co.il/news/')
+            self.assertEqual(fetch.call_count,1)
 
     def test_reshet_html_fallback_uses_only_page_data(self):
         error=collector.urllib.error.URLError('blocked')

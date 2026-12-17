@@ -42,7 +42,7 @@ def _direct_fetch_once(url,headers=None,data=None,timeout=30):
     req=urllib.request.Request(url,data=data,headers={'User-Agent':UA,**(headers or {})})
     try:response=OPENER.open(req,timeout=timeout)
     except urllib.error.HTTPError as error:
-        if error.code!=403 or data is not None or not source(url):raise
+        if error.code!=403 or data is not None or not source(url) or source(url)=='reshet':raise
         error.close()
         response=OPENER.open(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0',**(headers or {})}),timeout=timeout)
     with response as r:
@@ -99,7 +99,8 @@ def fetch(url,headers=None,data=None,timeout=30):
         body=direct_fetch(url,headers,data,timeout)
         if data is None and source(url) and source_failure(body):raise ValueError('source_access_error')
         return body
-    except (urllib.error.URLError,TimeoutError,ValueError):
+    except (urllib.error.URLError,TimeoutError,ValueError) as error:
+        if source(url)=='reshet' and error_code(error) in ('http_401','http_403','source_access_error'):raise
         if not ENDPOINT or data is not None or not source(url) or source(url) in ('ynet','kikar','inn'):raise
         # A second network location reads only the allowlisted official source.
         body=direct_fetch(ENDPOINT+'/collector/source?'+urllib.parse.urlencode({'url':url}),
@@ -334,11 +335,13 @@ def reshet_data(url):
             except ValueError:value=next_data(body).get('props',{}).get('pageProps',{}).get('page',{})
             if not value.get('PageMeta') or not value.get('Content'):raise ValueError('invalid_reshet_data')
             return value
-        except (urllib.error.URLError,ValueError,TimeoutError) as error:last=error
+        except (urllib.error.URLError,ValueError,TimeoutError) as error:
+            if error_code(error) in ('http_401','http_403','source_access_error'):raise
+            last=error
     raise last
-def official_youtube(channel):
+def official_youtube(channel,timeout=30):
     ns={'atom':'http://www.w3.org/2005/Atom','yt':'http://www.youtube.com/xml/schemas/2015'}
-    root=ET.fromstring(fetch('https://www.youtube.com/feeds/videos.xml?channel_id='+channel))
+    root=ET.fromstring(fetch('https://www.youtube.com/feeds/videos.xml?channel_id='+channel,timeout=timeout))
     if root.findtext('yt:channelId',namespaces=ns) not in [channel,channel.removeprefix('UC')]:raise ValueError('publisher_mismatch')
     results={}
     for entry in root.findall('atom:entry',ns):
