@@ -44,7 +44,7 @@ def _direct_fetch_once(url,headers=None,data=None,timeout=30):
     req=urllib.request.Request(url,data=data,headers={'User-Agent':UA,**(headers or {})})
     try:response=OPENER.open(req,timeout=timeout)
     except urllib.error.HTTPError as error:
-        if error.code!=403 or data is not None or not source(url):raise
+        if error.code!=403 or data is not None or not source(url) or source(url)=='reshet':raise
         error.close()
         response=OPENER.open(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0',**(headers or {})}),timeout=timeout)
     with response as r:
@@ -101,7 +101,8 @@ def fetch(url,headers=None,data=None,timeout=30):
         body=direct_fetch(url,headers,data,timeout)
         if data is None and source(url) and source_failure(body):raise ValueError('source_access_error')
         return body
-    except (urllib.error.URLError,TimeoutError,ValueError):
+    except (urllib.error.URLError,TimeoutError,ValueError) as error:
+        if source(url)=='reshet' and error_code(error) in ('http_401','http_403','source_access_error'):raise
         if not ENDPOINT or data is not None or not source(url) or source(url) in ('ynet','kikar','inn'):raise
         # A second network location reads only the allowlisted official source.
         body=direct_fetch(ENDPOINT+'/collector/source?'+urllib.parse.urlencode({'url':url}),
@@ -400,7 +401,9 @@ def reshet_data(url):
             except ValueError:value=next_data(body).get('props',{}).get('pageProps',{}).get('page',{})
             if not value.get('PageMeta') or not value.get('Content'):raise ValueError('invalid_reshet_data')
             return value
-        except (urllib.error.URLError,ValueError,TimeoutError) as error:last=error
+        except (urllib.error.URLError,ValueError,TimeoutError) as error:
+            if error_code(error) in ('http_401','http_403','source_access_error'):raise
+            last=error
     raise last
 def official_youtube(channel):
     ns={'atom':'http://www.w3.org/2005/Atom','yt':'http://www.youtube.com/xml/schemas/2015'}
@@ -503,6 +506,12 @@ def israel_reshet_catalog():
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get('source') != 'reshet' or not isinstance(data.get('items'), dict):
         raise ValueError('invalid_israel_catalog')
+    reports=data.get('errors',[])
+    for report in reports[:12] if isinstance(reports,list) else []:
+        if isinstance(report,dict):
+            code=report.get('error','')
+            if isinstance(code,str) and re.fullmatch(r'[A-Za-z0-9_:,.-]{1,160}',code):
+                print('reshet_israel_source_error',code,flush=True)
     feed=data.get('feed',{})
     if isinstance(feed,dict):
         for link,record in list(feed.items())[:30]:
@@ -524,7 +533,15 @@ def israel_reshet_catalog():
         if not isinstance(title, str) or not collectible(title) or not appropriate(title) or not recent(date) or not isinstance(entry, str) or not re.fullmatch(r'[A-Za-z0-9_]+',entry):
             continue
         accepted[canonical(url)] = {'title':clean(title),'publishDate':date,'video':{'kalturaId':entry}}
+    if not accepted:
+        print('reshet_israel_no_verified_articles','feed_metadata_only',len(YOUTUBE_ITEMS),flush=True)
     return accepted
+
+def merge_israel_reshet_items(items):
+    # The server validates the exact dated article and player. In discovery,
+    # use this verified record instead of a stale or incomplete listing teaser.
+    for url,item in items.items():
+        RESHET_ITEMS[url]=item
 
 KAN_PAGES={}
 def kan_index():
@@ -616,7 +633,7 @@ def discover(video_only=False):
             israeli_items=israel_future.result()
             for url,item in israeli_items.items():
                 add(url,item['title'])
-                RESHET_ITEMS.setdefault(url,item)
+            merge_israel_reshet_items(israeli_items)
             reshet_ok=reshet_ok or bool(israeli_items)
             print('israel_reshet_catalog',len(israeli_items),flush=True)
         except Exception as error:
