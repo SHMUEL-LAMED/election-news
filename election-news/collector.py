@@ -544,6 +544,7 @@ def merge_israel_reshet_items(items):
         RESHET_ITEMS[url]=item
 
 KAN_PAGES={}
+KAN_SHAPE_LOGS=[0]
 def kan_index():
     KAN_PAGES.clear()
     try:
@@ -727,6 +728,12 @@ def article(url):
         # Shows which page shape lacks a date, so the next change can be made from evidence.
         types=sorted({str(x.get('@type')) for x in objects if x.get('@type')})
         print('c14_page_shape','bytes',len(page),'ld_json',len(re.findall(r'application/ld\+json',page,re.I)),'next_data',int('__NEXT_DATA__' in page),'schemas',','.join(types),'title',title[:80],flush=True)
+    if kind=='kan' and publication_time(date) is None and KAN_SHAPE_LOGS[0]<3:
+        # Direct Kan pages (used when the Israeli service is down) lack a date; show their shape.
+        KAN_SHAPE_LOGS[0]+=1
+        types=sorted({str(x.get('@type')) for x in objects if x.get('@type')})
+        metas=sorted(set(re.findall(r'<meta\b[^>]*(?:property|name|itemprop)=["\']([^"\']*(?:date|time|publish)[^"\']*)["\']',page,re.I)))[:8]
+        print('kan_page_shape','bytes',len(page),'ld_json',len(re.findall(r'application/ld\+json',page,re.I)),'next_data',int('__NEXT_DATA__' in page),'redge',int('data-redge-config' in page),'schemas',','.join(types),'date_meta',','.join(metas),'title',title[:80],flush=True)
     remember_date(url,date)
     # The official election section is an editorial relevance signal too.
     if not collectible(title):raise ValueError('missing_article_title')
