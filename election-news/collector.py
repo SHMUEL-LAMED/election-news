@@ -302,7 +302,8 @@ def article_metadata(page,kind,url=None):
             owned.append(obj)
     if url and kind in ('kan','kikar','inn','ynet') and not any('VideoObject' in schema_types(o) for o in owned):
         owned.extend(page_video(page,url))
-    if kind=='kan' and url and kan_public.episode(url) and not date:
+    if kind=='kan' and url and not date:
+        # Kan puts the date in <meta property="datePublished"> on episodes and news articles alike.
         tag=re.search(r'<meta\b[^>]*property=["\x27]datePublished["\x27][^>]*>',page,re.I)
         value=re.search(r'content=["\x27]([^"\x27]+)',tag[0],re.I) if tag else None
         if value:date=html.unescape(value[1])
