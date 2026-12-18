@@ -20,3 +20,8 @@ class Kan(unittest.TestCase):
     def test_html_timezone(self):
         page='<meta property="datePublished" content="2026-12-13T01:00:00&#x2B;02:00">'
         self.assertEqual(c.article_metadata(page,'kan',self.url)[1],'2026-12-13T01:00:00+02:00')
+class KanArticleDate(unittest.TestCase):
+    def test_news_article_date(self):
+        url='https://www.kan.org.il/content/kan-news/politic/987654/'
+        page='<h1>כותרת</h1><meta property="datePublished" content="2026-12-18T08:00:00&#x2B;02:00">'
+        self.assertEqual(c.article_metadata(page,'kan',url)[1],'2026-12-18T08:00:00+02:00')
