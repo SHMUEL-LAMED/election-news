@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect public original election broadcasts; secrets stay in the IVR Worker."""
 import argparse, base64, concurrent.futures, datetime as dt, html, ipaddress, json
-import os, re, socket, subprocess, tempfile, time, urllib.error, urllib.parse, urllib.request
+import os, re, socket, subprocess, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
 from email.utils import parsedate_to_datetime
 import kan_public,sys
@@ -473,33 +473,52 @@ def discover_extra_video_sources():
 
 RESHET_ISRAEL_CATALOG = 'https://e138720-cmxktlz4.preview.clientscenter.co.il/catalog'
 
+ISRAEL_WAKE_SECONDS=180
+ISRAEL_LOCK=threading.Lock()
+ISRAEL_STATE={'down':False}
+
 def israel_fetch(route,timeout=35):
-    """Request-driven wakeup for the free Israeli service, shared by both publishers."""
+    """Request-driven wakeup for the free Israeli service, shared by both publishers.
+
+    Requests go one at a time, so Kan and Reshet do not load the small server
+    together. A cold start can take minutes, so wait up to
+    ISRAEL_WAKE_SECONDS; once a wakeup fails in this run, later routes fail
+    fast instead of waiting again."""
     base=RESHET_ISRAEL_CATALOG.rsplit('/',1)[0]
-    try:
-        return direct_fetch(base+route,timeout=timeout)
-    except urllib.error.HTTPError as error:
-        if error.code not in (502,503,504):raise
-        error.close()
-    # Do not keep a free service artificially awake. This retry occurs only
-    # in response to an actual catalog request, including a timed cold start.
-    print('israel_service_wakeup',route,flush=True)
-    deadline=time.monotonic()+75
-    last=None
-    for delay in (0,5,10,15):
-        if delay:time.sleep(delay)
+    with ISRAEL_LOCK:
+        if ISRAEL_STATE['down']:
+            raise TimeoutError('israel_wakeup_timeout')
         try:
+            return direct_fetch(base+route,timeout=timeout)
+        except urllib.error.HTTPError as error:
+            if error.code not in (502,503,504):raise
+            error.close()
+        # Do not keep a free service artificially awake. This retry occurs only
+        # in response to an actual catalog request, including a timed cold start.
+        print('israel_service_wakeup',route,flush=True)
+        started=time.monotonic()
+        deadline=started+ISRAEL_WAKE_SECONDS
+        last=None
+        delay=0
+        while True:
+            if delay:time.sleep(min(delay,max(0,deadline-time.monotonic())))
             remaining=deadline-time.monotonic()
             if remaining<=0:break
-            health=json.loads(direct_fetch(base+'/health',timeout=min(15,remaining)))
-            if not isinstance(health,dict) or health.get('ok') is not True:
-                raise ValueError('israel_unhealthy')
-            return direct_fetch(base+route,timeout=timeout)
-        except (urllib.error.URLError,TimeoutError,ValueError) as error:
-            if isinstance(error,urllib.error.HTTPError) and error.code not in (502,503,504):raise
-            last=error
-    if last:raise last
-    raise TimeoutError('israel_wakeup_timeout')
+            try:
+                health=json.loads(direct_fetch(base+'/health',timeout=min(15,remaining)))
+                if not isinstance(health,dict) or health.get('ok') is not True:
+                    raise ValueError('israel_unhealthy')
+                result=direct_fetch(base+route,timeout=timeout)
+                print('israel_service_awake',route,round(time.monotonic()-started),flush=True)
+                return result
+            except (urllib.error.URLError,TimeoutError,ValueError) as error:
+                if isinstance(error,urllib.error.HTTPError) and error.code not in (502,503,504):raise
+                last=error
+            delay=min(20,delay+5)
+        ISRAEL_STATE['down']=True
+        print('israel_service_still_down',route,ISRAEL_WAKE_SECONDS,flush=True)
+        if last:raise last
+        raise TimeoutError('israel_wakeup_timeout')
 
 def israel_reshet_catalog():
     """Supplement official news-13 discovery."""
