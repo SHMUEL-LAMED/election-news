@@ -55,7 +55,7 @@ def main():
             key=hashlib.sha256(data).hexdigest()
             cache=folder/(key+'.json')
             if cache.exists():return json.loads(cache.read_text())
-            for attempt in range(3):
+            for attempt in range(6):
                 try:
                     with call(endpoint,'/news-video/blur-frames',data,{'Content-Type':'application/json'}) as response:
                         value=json.load(response)
@@ -64,9 +64,9 @@ def main():
                     print('frames_analyzed',observations,flush=True)
                     return value
                 except Exception:
-                    if attempt==2:raise
+                    if attempt==5:raise
                     print('frame_batch_retry',attempt+2,flush=True)
-                    time.sleep(2+attempt*3)
+                    time.sleep(5+attempt*10)
         result=sanitize_video(small,filtered,analyze,deadline_seconds=2400)
         if abs(probe(filtered)-duration)>.3:raise ValueError('filtered_duration_mismatch')
         print('filtered_verified',result['frames'],result['observations'],flush=True)
