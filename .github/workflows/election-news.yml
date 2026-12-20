@@ -154,6 +154,8 @@ jobs:
       id-token: write
     strategy:
       fail-fast: false
+      # One video at a time: parallel jobs overload the frame-analysis service (429/503).
+      max-parallel: 1
       matrix:
         file:
           - 1qyYWB-yIFXUz8jU7N5tQXBxOviSXTORw
