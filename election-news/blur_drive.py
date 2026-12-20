@@ -63,10 +63,11 @@ def main():
                     observations+=len(frames)
                     print('frames_analyzed',observations,flush=True)
                     return value
-                except Exception:
+                except Exception as error:
                     if attempt==5:raise
                     print('frame_batch_retry',attempt+2,flush=True)
-                    time.sleep(5+attempt*10)
+                    # The Gemini key is shared with the scheduled news runs; a 429 needs a full minute.
+                    time.sleep(60 if 'blur_provider_429' in str(error) else 5+attempt*10)
         result=sanitize_video(small,filtered,analyze,deadline_seconds=2400)
         if abs(probe(filtered)-duration)>.3:raise ValueError('filtered_duration_mismatch')
         print('filtered_verified',result['frames'],result['observations'],flush=True)
