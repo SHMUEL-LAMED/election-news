@@ -12,7 +12,8 @@ const newsVideoAuth=(()=>{AUTH;return verifyCollectorToken;})();
 MAINTENANCE
 const newsVideoBridgeFactory=(()=>{BRIDGE;return createVideoMailBridge;})();
 const selectedEpisodeFiles=["1jOaK1Qf9iwTx2xf0qb0QUsEJpZNNu0RL", "1Uca0MYjykTL5ozeSy9HqkSaTKgp8M1bD", "18odiR4or56Kg6H3bS4FjwLOvj4nMFjq5", "1CqkkKAtiMaVNSKxwJff0FBh-pHB-sqFJ"];
-const selectedFolder=id=>selectedEpisodeFiles.includes(id)?'1kSl08R_HZAPAmYNQ8Xp6avw0omgwElPr':'1mq-Xv3ej0UFNbMkF6R4Hk_d1jG4FKWzW';
+const season24Episode9Files=["1qyYWB-yIFXUz8jU7N5tQXBxOviSXTORw", "1Ch_Dn-BYi7IZa5cx5zBO2lg0NWXZk85P", "1HdFd5Z4Xgj50Tgr2BMFb00jJXb9i85ie", "1m-9tpfv4zS9fSn94kvroKF64xKg1xxp2", "1aAvaBcbQnnVQ0D4QrAy2pLBxydry9kJc", "1cAgNviXLKFD8D5yiQ1ST0fmZ5Ut2cjoH", "1PSnC9U5W5o-qrEJ6sDDX3LDFDntea0t0", "1-ICmQfg0Yc6A4DalhMUpw2h1uG2wyibL", "1jfs97XvCeqM5xOJmG5R5-gTcEH4kphMQ", "1gSCXWaVbBNdKLHLuZs27uUJsvpr97D9t"];
+const selectedFolder=id=>season24Episode9Files.includes(id)?'16YlRnPoUEtoCApbA1EOWPqNnjvV8YkEp':selectedEpisodeFiles.includes(id)?'1kSl08R_HZAPAmYNQ8Xp6avw0omgwElPr':'1mq-Xv3ej0UFNbMkF6R4Hk_d1jG4FKWzW';
 const newsDriveBlur=createDriveBlurMaintenance({
  verify:(token,env,audience)=>newsVideoAuth(token,{COLLECTOR_REPO:'SHMUEL-LAMED/election-news',COLLECTOR_REPO_ID:'1457981746'},audience),
  read:async(env,id)=>{
