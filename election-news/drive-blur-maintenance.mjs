@@ -1,5 +1,5 @@
 // Authenticated, one-time replacement limited to the five owner-selected videos.
-export const driveBlurFiles = ['1rDhBSHYbgYhX43oApu7XW9Q2Zb2fGqYn','15kq6-aPWIJE4rYoLQ5GgDBEPDUtZACQT','1Y15dd7yvUerMTQprpvSMmUl64lBksg3O','1Owz-STPGGUEAqbmtUR522TlpympTx2PT','1sV_kL2chdt5UUM6qILTWHOYvAQGFrKNq','1jOaK1Qf9iwTx2xf0qb0QUsEJpZNNu0RL','1Uca0MYjykTL5ozeSy9HqkSaTKgp8M1bD','18odiR4or56Kg6H3bS4FjwLOvj4nMFjq5','1CqkkKAtiMaVNSKxwJff0FBh-pHB-sqFJ'];
+export const driveBlurFiles = ['1rDhBSHYbgYhX43oApu7XW9Q2Zb2fGqYn','15kq6-aPWIJE4rYoLQ5GgDBEPDUtZACQT','1Y15dd7yvUerMTQprpvSMmUl64lBksg3O','1Owz-STPGGUEAqbmtUR522TlpympTx2PT','1sV_kL2chdt5UUM6qILTWHOYvAQGFrKNq','1jOaK1Qf9iwTx2xf0qb0QUsEJpZNNu0RL','1Uca0MYjykTL5ozeSy9HqkSaTKgp8M1bD','18odiR4or56Kg6H3bS4FjwLOvj4nMFjq5','1CqkkKAtiMaVNSKxwJff0FBh-pHB-sqFJ','1qyYWB-yIFXUz8jU7N5tQXBxOviSXTORw','1Ch_Dn-BYi7IZa5cx5zBO2lg0NWXZk85P','1HdFd5Z4Xgj50Tgr2BMFb00jJXb9i85ie','1m-9tpfv4zS9fSn94kvroKF64xKg1xxp2','1aAvaBcbQnnVQ0D4QrAy2pLBxydry9kJc','1cAgNviXLKFD8D5yiQ1ST0fmZ5Ut2cjoH','1PSnC9U5W5o-qrEJ6sDDX3LDFDntea0t0','1-ICmQfg0Yc6A4DalhMUpw2h1uG2wyibL','1jfs97XvCeqM5xOJmG5R5-gTcEH4kphMQ','1gSCXWaVbBNdKLHLuZs27uUJsvpr97D9t'];
 export function createDriveBlurMaintenance({verify,read,replace}) {
  return async(request,env)=>{
   const url=new URL(request.url),id=url.pathname.split('/').pop();
