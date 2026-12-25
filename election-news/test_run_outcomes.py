@@ -81,7 +81,7 @@ class RunOutcomeTests(unittest.TestCase):
             self.assertEqual(v.c.error_code(caught.exception), 'media_no_audio')
 
     def test_long_clip_is_refused_before_conversion(self):
-        probe = subprocess.CompletedProcess([], 0, b'{"streams":[{"codec_type":"audio"}],"format":{"duration":"1801"}}')
+        probe = subprocess.CompletedProcess([], 0, b'{"streams":[{"codec_type":"audio"}],"format":{"duration":"3601"}}')
         with patch.dict(v.os.environ, {'BLUR_WOMEN': '1'}), patch.object(v.subprocess, 'run', return_value=probe):
             with self.assertRaisesRegex(ValueError, 'clip_too_long_for_blur'):
                 v.check_input(['-i', 'x'], 30)
