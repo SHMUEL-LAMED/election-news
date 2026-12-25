@@ -123,3 +123,12 @@ test('relay reports a final publisher refusal with its own status, but never as 
   assert.equal(r.status,expected);assert.equal((await r.json()).error,'http_'+upstream);
  }}finally{globalThis.fetch=original;}
 });
+test('relay reports an off-site bot check as a refusal without following it',async()=>{
+ const original=fetch,seen=[];
+ globalThis.fetch=async url=>{seen.push(String(url));return new Response(null,{status:302,headers:{Location:'https://validate.perfdrive.com/?ssa=x'}});};
+ try{
+  const url='https://mobile.mako.co.il/news-politics/2026_q4/Article-e37cf5c781aa2a1033.htm';
+  const r=await handler.fetch(new Request('https://ivr.example/collector/source?url='+encodeURIComponent(url),{headers:{Authorization:'Bearer test-admin'}}),{ADMIN_TOKEN:'test-admin'},{});
+  assert.equal(r.status,403);assert.equal((await r.json()).error,'redirect_not_allowed');assert.deepEqual(seen,[url]);
+ }finally{globalThis.fetch=original;}
+});

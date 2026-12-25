@@ -310,7 +310,8 @@ async function collectorRoute(request,env,path){
   }
   try{const upstream=await get(target.href,headers,u=>sameSource(source,u.hostname));const body=await bounded(upstream,4*1024*1024);return new Response(body,{headers:{'Content-Type':upstream.headers.get('Content-Type')||'text/html; charset=utf-8','Cache-Control':'no-store'}});}catch(e){
    // A publisher refusal is final; 502 would make the collector retry it. 401 stays 502: it means our own token here.
-   const refused=/^http_(403|404|410|451)$/.exec(e.message);
+   // Mako sends some requests to an off-site bot check: that is a refusal too, and retrying only adds load.
+   const refused=e.message==='redirect_not_allowed'?[null,403]:/^http_(403|404|410|451)$/.exec(e.message);
    return Response.json({error:e.message},{status:refused?Number(refused[1]):502});
   }
  }
