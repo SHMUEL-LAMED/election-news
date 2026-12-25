@@ -179,6 +179,20 @@ def probe(path):
     return duration
 
 
+def check_input(inputs, timeout):
+    """Refuse a clip that can never be archived before spending minutes converting it."""
+    try:
+        result = subprocess.run(['ffprobe', '-v', 'error', *inputs, '-show_entries', 'format=duration:stream=codec_type', '-of', 'json'],
+                                check=True, capture_output=True, timeout=timeout)
+        info = json.loads(result.stdout)
+        duration = float(info.get('format', {}).get('duration') or 0)
+    except (subprocess.SubprocessError, ValueError, TypeError):
+        return []  # Unknown is not a refusal: the conversion itself decides.
+    if os.environ.get('BLUR_WOMEN') == '1' and duration > MAX_BLUR_SECONDS:
+        raise ValueError('clip_too_long_for_blur')
+    return [x.get('codec_type') for x in info.get('streams', [])]
+
+
 def make_video(url, destination, deadline=None):
     downloaded = None
     # Never let one clip run past the job's overall budget.
@@ -192,10 +206,16 @@ def make_video(url, destination, deadline=None):
         downloaded = destination.with_suffix('.input.mp4')
         filters = '!is_live & !is_upcoming' + (' & channel_id = ' + channel if channel else '')
         subprocess.run([os.sys.executable, '-m', 'yt_dlp', '--no-playlist', '--no-warnings', '--socket-timeout', '20', '--js-runtimes', 'node', '--match-filter', filters, '-f', 'bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[ext=mp4][height<=720]/best', '--merge-output-format', 'mp4', '-o', str(downloaded), url], check=True, capture_output=True, timeout=budget(900))
+        if not downloaded.exists():
+            # yt-dlp exits successfully when its filter (live, upcoming, other channel) skips the video.
+            raise ValueError('media_not_eligible')
         inputs, maps = ['-i', str(downloaded)], ['-map', '0:v:0', '-map', '0:a:0']
     else:
         video, audio = video_inputs(url)
         inputs = ['-user_agent', c.UA, '-rw_timeout', '30000000', '-protocol_whitelist', 'http,https,tcp,tls', '-i', video]
+        streams = check_input(inputs, budget(60))
+        if streams and not audio and 'audio' not in streams:
+            raise ValueError('media_no_audio')
         if audio:
             inputs += ['-user_agent', c.UA, '-rw_timeout', '30000000', '-protocol_whitelist', 'http,https,tcp,tls', '-i', audio]
         maps = ['-map', '0:v:0', '-map', '1:a:0' if audio else '0:a:0']
@@ -555,7 +575,7 @@ def main():
         groups={}
         for url in c.fair_candidates(candidates):groups.setdefault(c.source(url),[]).append(url)
         def resolve_source(entry):
-            kind,urls=entry;found=[];failed=0; consecutive=0; rejected=0
+            kind,urls=entry;found=[];failed=0; consecutive=0; rejected=0; unexpected=0
             for url in urls:
                 if time.monotonic()-start>1800 or consecutive>=4:break
                 try:
@@ -568,7 +588,7 @@ def main():
                         if video is None:
                             # Missing player metadata is a real unresolved item, not
                             # a text-only article. Keep scanning other videos and report it.
-                            failed+=1
+                            failed+=1;unexpected+=1
                             print('video_metadata_unresolved',kind,index,flush=True)
                         key=url+('#media='+str(index) if index else '')
                         if video and key not in sent and (required is None or key in required):
@@ -587,12 +607,24 @@ def main():
                         continue
                     failed+=1
                     consecutive+=1
+                    if c.publisher_blocked(reason):record(kind,'blocked')
+                    else:unexpected+=1
                     print('video_source_failed',kind,reason,flush=True)
             print('scan_summary',kind,'rejected',rejected,'errors',failed,flush=True)
-            return kind,found,failed
+            return kind,found,failed,unexpected
+        outcomes = {'rejected': 0, 'blocked': 0, 'postponed': 0, 'failed': 0}
+        blocked_sources = set()
+        outcome_lock = threading.Lock()
+        def record(kind, outcome):
+            with outcome_lock:
+                outcomes[outcome] += 1
+                if outcome == 'blocked':
+                    blocked_sources.add(kind)
         def download(entry):
             index,(date,key,title,video)=entry
-            if time.monotonic()-start>5400:return None
+            if time.monotonic()-start>5400:
+                record(c.source(key),'postponed')
+                return None
             path=folder/('clip-%03d.mp4'%index)
             try:
                 print('video_started',c.source(key),index,flush=True)
@@ -600,7 +632,10 @@ def main():
                 print('video_ready',c.source(key),round(duration),flush=True)
                 return path,pinned[key][1] if pending else {'id':key,'title':title[:600],'publishedAt':date}
             except Exception as error:
-                print('video_download_failed',c.source(key),c.error_code(error),flush=True)
+                code=c.error_code(error)
+                record(c.source(key),'rejected' if code in c.UNSUPPORTED_MEDIA else 'blocked' if c.publisher_blocked(code)
+                       else 'postponed' if code=='blur_time_budget_exceeded' else 'failed')
+                print('video_download_failed',c.source(key),code,flush=True)
                 return None
         if not pending:
             guard, bridge = threading.Lock(), threading.Lock()
@@ -616,6 +651,7 @@ def main():
                     return True
                 except Exception as error:
                     print('::warning::archive_upload_deferred', c.error_code(error), flush=True)
+                    record(c.source(item['id']), 'failed')
                     return False
                 finally:
                     path.unlink(missing_ok=True)
@@ -635,18 +671,26 @@ def main():
                 finally:
                     tasks.close()
                 count=sum(worker.result() for worker in workers)
-            errors = sum(n for _,_,n in stats)
+            errors = sum(x[2] for x in stats)
             print('drive_complete',count,'confirmed',tasks.total-count,'deferred',errors,'source_errors',flush=True)
             if os.environ.get('POST_BLUR') == '1':
                 postprocess_archive(mail)
             if not candidates:raise SystemExit('drive_discovery_failed: no candidates from any source')
-            if tasks.total>count or (errors and not count):
+            print('drive_outcomes',json.dumps(outcomes),flush=True)
+            unexpected = sum(x[3] for x in stats)
+            if outcomes['failed'] or (unexpected and not count):
                 raise SystemExit('drive_incomplete: retry unconfirmed items')
+            if blocked_sources:
+                # A publisher refusing GitHub's servers is reported, not failed: the next run
+                # retries. When no publisher at all could be read, the run does fail.
+                print('::warning::publishers_blocked: %s; will retry next run' % ', '.join(sorted(blocked_sources)), flush=True)
+                if not count and blocked_sources >= set(groups):
+                    raise SystemExit('drive_incomplete: every publisher refused this server')
             return
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             results=list(pool.map(resolve_source,groups.items()))
         resolved=[]
-        for kind,found,failed in results:
+        for kind,found,failed,_ in results:
             resolved.extend(found);source_failures[kind]=failed;failures+=failed
         order = (lambda x: pinned[x[1]][0]) if pending else (lambda x: (c.publication_time(x[0]), x[1]))
         # Two downloads can overlap; the shared local analysis engine remains serialized.

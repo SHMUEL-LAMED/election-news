@@ -13,6 +13,7 @@ EXPECTED_LIVE = {'2c021120a87bbd1929301c85986c282a775536e5a58df8669c9da1382b0828
                  '3472587679413a8428aa337cda9c2b1654810cfeae5649b3a56f327d3fdb320a',  # reviewed live predecessor: only N12 relay differs
                  'e9afb0e6661959e6b2326078180f926f0dbe779d69c4b2d4e17f1f3006471ea4',
                  '9c3b7c45c282a0a9bd7e3743bab271b15a17aa332eb2b9828251713932641542',  # the version deployed from main on 2026-11-14 (PR 87)
+                 '802ac851af355ff2da178a5699c9bb70536bc0e20a7dfd981114d07d984974ca',  # repo version before the relay path fix
                  hashlib.sha256((ROOT / 'worker.mjs').read_bytes()).hexdigest()}
 
 def call(path='', data=None, content_type=None):

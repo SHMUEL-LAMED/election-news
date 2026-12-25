@@ -290,12 +290,17 @@ export async function run(env,sourceId){
   return {stats,processed:items.results.length};
  }finally{await env.DB.prepare('UPDATE locks SET until=0 WHERE id=1 AND until=?').bind(now+600000).run();}
 }
+// Listing and episode pages the collector itself reads; keep in step with collector.py and kan_public.py.
+const RELAY_PATHS={
+ c14:/^\/archive\/65839\/?$/,
+ kan:/^\/(?:lobby\/(?:newstv|news)|content\/kan-news\/newstv\/p-\d+(?:\/s\d+\/\d+)?)\/?$/
+};
 async function collectorRoute(request,env,path){
  if(path==='/collector/source'&&request.method==='GET'){
   let target;try{target=new URL(new URL(request.url).searchParams.get('url'));}catch{return Response.json({error:'invalid_source'},{status:400});}
   const sameSource=(s,host)=>host===s.host||host.endsWith('.'+s.host)||(s.id==='n12'&&['n12.co.il','www.n12.co.il'].includes(host));
   const source=SOURCES.find(s=>sameSource(s,target.hostname));
-  const allowed=source&&(source.article.test(target.pathname)||['/','/news','/news/','/news-israel-elections','/content/kan-news/','/content/kan-news/politic/','/tags/survey/','/news/politics/','/news/politics/politics/'].includes(target.pathname)||(source.id==='reshet'&&/^\/qdata\/(tags\/survey|news|news\/politics\/politics|item\/news\/[^?#]+)\//.test(target.pathname))||(source.id==='n12'&&target.pathname==='/AjaxPage'&&target.searchParams.get('jspName')==='playlist12.jsp')||(source.id==='i24'&&target.hostname==='api.i24news.tv'&&/^\/v2\/he\/contents(?:\/artc-[a-f0-9]+)?$/.test(target.pathname)));
+  const allowed=source&&(source.article.test(target.pathname)||RELAY_PATHS[source.id]?.test(target.pathname)||['/','/news','/news/','/news-israel-elections','/content/kan-news/','/content/kan-news/politic/','/tags/survey/','/news/politics/','/news/politics/politics/'].includes(target.pathname)||(source.id==='reshet'&&/^\/qdata\/(tags\/survey|news|news\/politics\/politics|item\/news\/[^?#]+)\//.test(target.pathname))||(source.id==='n12'&&target.pathname==='/AjaxPage'&&target.searchParams.get('jspName')==='playlist12.jsp')||(source.id==='i24'&&target.hostname==='api.i24news.tv'&&/^\/v2\/he\/contents(?:\/artc-[a-f0-9]+)?$/.test(target.pathname)));
   if(target.protocol!=='https:'||target.username||target.password||!allowed)return Response.json({error:'unsupported_source'},{status:400});
   const headers={};
   if(source.id==='n12'&&target.pathname==='/AjaxPage'){
@@ -303,7 +308,11 @@ async function collectorRoute(request,env,path){
    if(![video,channel,gallery].every(x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,120}$/.test(x)))return Response.json({error:'invalid_player_ids'},{status:400});
    Object.assign(headers,makoPlayerHeaders(video,channel,gallery));
   }
-  try{const upstream=await get(target.href,headers,u=>sameSource(source,u.hostname));const body=await bounded(upstream,4*1024*1024);return new Response(body,{headers:{'Content-Type':upstream.headers.get('Content-Type')||'text/html; charset=utf-8','Cache-Control':'no-store'}});}catch(e){return Response.json({error:e.message},{status:502});}
+  try{const upstream=await get(target.href,headers,u=>sameSource(source,u.hostname));const body=await bounded(upstream,4*1024*1024);return new Response(body,{headers:{'Content-Type':upstream.headers.get('Content-Type')||'text/html; charset=utf-8','Cache-Control':'no-store'}});}catch(e){
+   // A publisher refusal is final; 502 would make the collector retry it. 401 stays 502: it means our own token here.
+   const refused=/^http_(403|404|410|451)$/.exec(e.message);
+   return Response.json({error:e.message},{status:refused?Number(refused[1]):502});
+  }
  }
  if(path==='/collector/state'&&request.method==='GET'){
   const uploaded=await env.DB.prepare("SELECT url FROM items WHERE status IN ('uploaded','archived')").all();
