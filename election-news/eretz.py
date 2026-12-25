@@ -9,7 +9,8 @@ import subprocess
 import tempfile
 import time
 import collector as c
-from video_mail import analyze_frames, probe, retry_processing, LIMIT
+# The bridge accepts episode parts up to 8 MiB, not the larger news limit.
+from video_mail import analyze_frames, probe, retry_processing, LEGACY_LIMIT as LIMIT
 from women_blur import sanitize_video
 
 LISTING = 'https://www.mako.co.il/mako-vod-keshet/eretz_nehederet'

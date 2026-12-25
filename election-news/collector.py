@@ -105,8 +105,16 @@ def fetch(url,headers=None,data=None,timeout=30):
         if source(url)=='reshet' and error_code(error) in ('http_401','http_403','source_access_error'):raise
         if not ENDPOINT or data is not None or not source(url) or source(url) in ('ynet','kikar','inn'):raise
         # A second network location reads only the allowlisted official source.
-        body=direct_fetch(ENDPOINT+'/collector/source?'+urllib.parse.urlencode({'url':url}),
-                          {'Authorization':'Bearer '+authorization(ENDPOINT)},timeout=timeout)
+        try:
+            body=direct_fetch(ENDPOINT+'/collector/source?'+urllib.parse.urlencode({'url':url}),
+                              {'Authorization':'Bearer '+authorization(ENDPOINT)},timeout=timeout)
+        except urllib.error.HTTPError as relay_error:
+            # The relay's own status says nothing about the publisher: log its reason
+            # and report the publisher's real answer to the caller.
+            print('relay_failed',source(url),relay_error.code,worker_error_detail(relay_error),flush=True)
+            # The relay reached the publisher and the page is gone: that is the real answer.
+            if relay_error.code in (404,410):raise
+            raise error from None
         if source_failure(body):raise ValueError('source_access_error')
         return body
 
@@ -117,7 +125,11 @@ def error_code(error):
         detail=error.stderr or b''
         if isinstance(detail,bytes):detail=detail.decode('utf-8','replace')
         detail=detail.lower()
+        # ffmpeg ends with a generic "invalid argument" line; the missing track is named earlier.
+        missing=re.search(r"stream map '\d+:([av]):\d+' matches no streams",detail)
+        if missing:return 'media_no_audio' if missing[1]=='a' else 'media_no_video'
         for marker,code in [
+            ('failed to extract any player response','publisher_player_unavailable'),
             ('sign in to confirm','publisher_login_required'),
             ('not available in your country','publisher_region_restricted'),
             ('not available in your region','publisher_region_restricted'),
@@ -137,9 +149,17 @@ def error_code(error):
         # Unknown failure: log the last stderr line with URLs and query strings removed, for diagnosis.
         last=[x for x in detail.splitlines() if x.strip()][-1:] or ['']
         print('media_process_detail',re.sub(r'https?://\S+|\?\S*','<url>',last[0])[:200],flush=True)
-        return 'media_process_failed' 
+        return 'media_process_failed'
     if isinstance(error,ValueError):return str(error)[:100]
     return type(error).__name__
+
+# The clip itself can never be archived; trying it again cannot help.
+UNSUPPORTED_MEDIA={'clip_too_long_for_blur','media_no_audio','media_no_video','media_not_eligible','live_media','encrypted_media','playback_restricted'}
+def publisher_blocked(code):
+    """The publisher refused or did not answer this server; nothing in this project failed."""
+    return bool(re.fullmatch(r'(?:media_)?http_(?:401|403|429|451|5\d\d)',code)) or code in {
+        'source_access_error','publisher_login_required','publisher_region_restricted','publisher_player_unavailable',
+        'TimeoutError','URLError','source_read_budget_exceeded','player_metadata_html_response'}
 
 def get_json(url,headers=None): return json.loads(fetch(url,headers))
 def clean(s): return re.sub(r'\s+',' ',html.unescape(re.sub('<[^>]+>',' ',s or ''))).strip()
@@ -385,7 +405,13 @@ def mako_media(video):
 class Links(HTMLParser):
     def __init__(self,base):super().__init__();self.base=base;self.current=None;self.links=[]
     def handle_starttag(self,tag,attrs):
-        if tag=='a':self.current=[urllib.parse.urljoin(self.base,dict(attrs).get('href','')),dict(attrs).get('title','')]
+        if tag!='a':return
+        # One malformed link or an attribute without a value must not discard the whole listing.
+        a=dict(attrs)
+        try:
+            link=urllib.parse.urljoin(self.base,a.get('href') or '');source(link)
+            self.current=[link,a.get('title') or '']
+        except ValueError:self.current=None
     def handle_data(self,data):
         if self.current:self.current[1]+=data
     def handle_endtag(self,tag):

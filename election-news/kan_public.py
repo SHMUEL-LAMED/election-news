@@ -1,6 +1,5 @@
 """Public news videos only: bind the Redge VOD player to this article's numeric ID."""
-import re,json,urllib.parse,html
-from html.parser import HTMLParser
+import re,json,urllib.parse
 
 LISTINGS=('https://www.kan.org.il/lobby/newstv/','https://www.kan.org.il/content/kan-news/newstv/p-963853/','https://www.kan.org.il/lobby/news/','https://www.kan.org.il/content/kan-news/newstv/p-11894/')
 PATH=re.compile(r'/content/kan-news/newstv/p-\d+/s\d+/(\d+)/?$')

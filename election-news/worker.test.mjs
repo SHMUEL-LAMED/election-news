@@ -109,3 +109,17 @@ test('expired recordings move to archive and retain a recoverable database path'
 });
 import {recordingName} from './worker.mjs';
 test('playback filenames sort by original publication time, not item insertion order',()=>{const older=recordingName('2026-10-12T21:00:00+03:00',[]);const newer=recordingName('2026-10-16T21:00:00+03:00',[]);assert.ok(Number(older.slice(0,-4))<Number(newer.slice(0,-4)));const next=recordingName('2026-10-16T21:00:00+03:00',[{name:newer}]);assert.equal(Number(next.slice(0,-4)),Number(newer.slice(0,-4))+1);assert.equal(recordingName('2026-10-16T21:00:00+03:00',[{name:'000004.wav',duration:10}],'000004.wav'),'000004.wav');});
+test('relay serves every listing and episode page the collector reads',async()=>{
+ const original=globalThis.fetch;globalThis.fetch=async()=>new Response('page');
+ try{for(const target of ['https://www.c14.co.il/archive/65839','https://www.kan.org.il/lobby/newstv/','https://www.kan.org.il/lobby/news/','https://www.kan.org.il/content/kan-news/newstv/p-963853/','https://www.kan.org.il/content/kan-news/newstv/p-11894/','https://www.kan.org.il/content/kan-news/newstv/p-963853/s2/98765/']){
+  const r=await handler.fetch(new Request('https://ivr.example/collector/source?url='+encodeURIComponent(target),{headers:{Authorization:'Bearer test-admin'}}),{ADMIN_TOKEN:'test-admin'},{});assert.equal(r.status,200,target);
+ }}finally{globalThis.fetch=original;}
+});
+test('relay reports a final publisher refusal with its own status, but never as our 401',async()=>{
+ const original=globalThis.fetch;
+ try{for(const [upstream,expected] of [[403,403],[404,404],[401,502],[500,502]]){
+  globalThis.fetch=async()=>new Response('x',{status:upstream});
+  const r=await handler.fetch(new Request('https://ivr.example/collector/source?url='+encodeURIComponent('https://www.c14.co.il/'),{headers:{Authorization:'Bearer test-admin'}}),{ADMIN_TOKEN:'test-admin'},{});
+  assert.equal(r.status,expected);assert.equal((await r.json()).error,'http_'+upstream);
+ }}finally{globalThis.fetch=original;}
+});

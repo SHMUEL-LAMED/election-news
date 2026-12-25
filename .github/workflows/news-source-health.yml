@@ -52,7 +52,7 @@ jobs:
                       with tempfile.TemporaryDirectory() as tmp:
                           output = pathlib.Path(tmp) / 'probe.mp4'
                           if 'youtube.com/' in media[0]:
-                              subprocess.run([sys.executable, '-m', 'yt_dlp', '--no-playlist', '--socket-timeout', '15', '--retries', '1', '--download-sections', '*0-2', '-f', 'worst[ext=mp4]', '-o', str(output), media[0]], check=True, capture_output=True, timeout=90)
+                              subprocess.run([sys.executable, '-m', 'yt_dlp', '--no-playlist', '--js-runtimes', 'node', '--socket-timeout', '15', '--retries', '1', '--download-sections', '*0-2', '-f', 'worst[ext=mp4]', '-o', str(output), media[0]], check=True, capture_output=True, timeout=90)
                           else:
                               video, audio = v.video_inputs(media[0])
                               inputs = ['-user_agent', c.UA, '-rw_timeout', '15000000', '-protocol_whitelist', 'http,https,tcp,tls', '-i', video]
@@ -80,6 +80,7 @@ jobs:
                   print('::warning::Source ' + r['source'] + ' not verified: ' + r['phase'])
           if not any(r['status']=='passed' for r in results.values()):
               raise SystemExit('No verified downloads')
-          if any(r['status']!='passed' and r.get('download_attempted') for r in results.values()):
+          # A publisher that refuses GitHub's servers is a warning; a broken download is a failure.
+          if any(r['status']!='passed' and r.get('download_attempted') and not c.publisher_blocked(r['error']) and r['error'] not in c.UNSUPPORTED_MEDIA for r in results.values()):
               raise SystemExit('One or more publisher downloads failed')
           PY
