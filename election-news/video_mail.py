@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Hourly MP4 digest. Runs on GitHub's server; Google credentials stay in Cloudflare."""
 import argparse
+import contextlib
 import concurrent.futures
 import threading
 from collections import deque
@@ -61,7 +62,31 @@ def cached_analyzer(endpoint):
 
 
 LOCAL_ANALYZER = None
-ANALYSIS_LOCK = threading.Lock()
+
+
+class ShortestFirst:
+    """One clip is blurred at a time; of those waiting, the shortest goes next, so an hour-long
+    programme does not hold back news clips that are ready to start."""
+    def __init__(self):
+        self.condition, self.waiting, self.busy = threading.Condition(), [], False
+
+    @contextlib.contextmanager
+    def take(self, duration):
+        ticket = (duration, object())
+        with self.condition:
+            self.waiting.append(ticket)
+            self.condition.wait_for(lambda: not self.busy and min(self.waiting, key=lambda t: t[0]) is ticket)
+            self.waiting.remove(ticket)
+            self.busy = True
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.busy = False
+                self.condition.notify_all()
+
+
+ANALYSIS_TURN = ShortestFirst()
 
 
 def local_engine():
@@ -82,17 +107,13 @@ def frame_analyzer(endpoint):
     return LOCAL_ANALYZER
 
 
-# Clips longer than this cannot be blurred within one clip's budget (measured: about
-# 1.4 seconds of work per second of video), so they are rejected before the long analysis.
-MAX_BLUR_SECONDS = 1800
-# Seconds of blur work per second of video. It starts from the measured value and follows
-# the clips blurred in this run, so a clip that cannot finish in the time left is skipped
-# at once (it is tried again in a later run) instead of failing after a long analysis.
-# Fastest blur rate seen on the runner (a 1297-second clip took 1666 seconds).
-# A clip is skipped only when even this rate cannot finish it in the time
-# left, so long clips still get their turn while one that starts near the end
-# of the run is skipped at once and retried next run.
-BLUR_SECONDS_PER_VIDEO_SECOND = 1.2
+# An hour covers the full programmes the publishers post; it must fit in BLUR_BUDGET.
+MAX_BLUR_SECONDS = 3600
+BLUR_BUDGET = 5400
+# Seconds of blur work per second of video that a clip is certain to need. A clip is skipped only when
+# even this rate cannot finish it in the time left, so long clips still get their turn while one that
+# starts near the end of the run is skipped at once and retried next run.
+BLUR_SECONDS_PER_VIDEO_SECOND = 0.5
 def blur_fits(duration, available):
     return duration * BLUR_SECONDS_PER_VIDEO_SECOND <= available
 
@@ -227,7 +248,7 @@ def make_video(url, destination, deadline=None):
                         # by normalizing variable frame rate inputs before any blur analysis.
                         '-fps_mode', 'cfr', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
                         '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '44100', '-movflags', '+faststart', '-y', str(destination)],
-                       check=True, capture_output=True, timeout=budget(1200))
+                       check=True, capture_output=True, timeout=budget(2400))
         duration = probe(destination)
         if blur:
             if duration > MAX_BLUR_SECONDS:
@@ -246,8 +267,8 @@ def make_video(url, destination, deadline=None):
                     print('blur_duration_mismatch', round(duration,3), round(filtered_duration,3), flush=True)
                     raise ValueError('blur_duration_mismatch')
                 filtered.replace(destination)
-            with ANALYSIS_LOCK:
-                available = budget(2700)
+            with ANALYSIS_TURN.take(duration):
+                available = budget(BLUR_BUDGET)
                 if not blur_fits(duration, available):
                     print('blur_deferred_no_time', round(duration), round(available), flush=True)
                     raise ValueError('blur_time_budget_exceeded')

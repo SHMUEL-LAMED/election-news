@@ -83,17 +83,39 @@ class VideoDigestTests(unittest.TestCase):
                 patch.object(v.subprocess, 'run'), \
                 patch.object(v, 'probe', return_value=600), \
                 patch.object(v, 'frame_analyzer') as analyzer:
-            # 600 seconds of video need at least 720 seconds of work; only 300 are left.
-            deadline = v.time.monotonic() + 300
+            # 600 seconds of video need at least 300 seconds of work; only 200 are left.
+            deadline = v.time.monotonic() + 200
             with self.assertRaisesRegex(ValueError, 'blur_time_budget_exceeded'):
                 v.make_video('https://cdn.example/v.mp4', Path(tmp) / 'clip.mp4', deadline=deadline)
             analyzer.assert_not_called()
 
     def test_long_clip_still_gets_its_turn_when_time_allows(self):
-        # A 25-minute clip fits in the 45-minute per-clip budget at the fastest rate seen.
-        self.assertTrue(v.blur_fits(1519, 2700))
-        # A 14-minute clip that would start with 9 minutes left is skipped.
-        self.assertFalse(v.blur_fits(849, 540))
+        # A 53-minute programme is accepted and fits in the per-clip budget.
+        self.assertLess(3205, v.MAX_BLUR_SECONDS)
+        self.assertTrue(v.blur_fits(v.MAX_BLUR_SECONDS, v.BLUR_BUDGET))
+        # A 14-minute clip that would start with 6 minutes left is skipped.
+        self.assertFalse(v.blur_fits(849, 360))
+
+    def test_waiting_clips_are_blurred_shortest_first(self):
+        import threading
+        turn, order, threads = v.ShortestFirst(), [], []
+        def work(duration):
+            with turn.take(duration):
+                order.append(duration)
+        with turn.take(1):
+            for duration in (3205, 60, 600):
+                threads.append(threading.Thread(target=work, args=(duration,)))
+                threads[-1].start()
+            while len(turn.waiting) < 3:
+                v.time.sleep(.01)
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(order, [60, 600, 3205])
+        # A clip that fails gives up its turn.
+        with self.assertRaises(ValueError):
+            with turn.take(1):
+                raise ValueError('failed')
+        self.assertFalse(turn.busy)
 
     def test_rate_limit_uses_longer_bounded_backoff(self):
         with patch.object(v.time, 'sleep') as sleep:
