@@ -136,6 +136,12 @@ def error_code(error):
             ('not made this video available','publisher_region_restricted'),
             ('not available in your geographic','publisher_region_restricted'),
             ('not available from your location','publisher_region_restricted'),
+            # A scheduled broadcast that has not started, and YouTube's refusal to show an existing video.
+            ('live event will begin','live_media'),
+            ('premieres in','live_media'),
+            ('video unavailable','publisher_player_unavailable'),
+            ("content isn't available",'publisher_player_unavailable'),
+            ('content isn\u2019t available','publisher_player_unavailable'),
             ('requested format is not available','media_format_unavailable'),
             ('http error 403','media_http_403'),
             ('403 forbidden','media_http_403'),
