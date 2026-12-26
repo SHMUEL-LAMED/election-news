@@ -20,6 +20,12 @@ class CollectionHealth(unittest.TestCase):
         self.assertEqual(collector.error_code(failure),'media_http_403')
         failure.stderr=b'Sign in to confirm you are not a bot'
         self.assertEqual(collector.error_code(failure),'publisher_login_required')
+        # A broadcast that has not started and a video YouTube withholds are not failures of this project.
+        failure.stderr=b'ERROR: [youtube] abc: This live event will begin in a few moments.'
+        self.assertIn(collector.error_code(failure),collector.UNSUPPORTED_MEDIA)
+        for text in ('ERROR: [youtube] abc: Video unavailable. This content isn\u2019t available.', "ERROR: [youtube] abc: This content isn't available, try again later."):
+            failure.stderr=text.encode()
+            self.assertTrue(collector.publisher_blocked(collector.error_code(failure)))
         failure.stderr=b'unknown failure https://media.example/?token=SECRET'
         self.assertEqual(collector.error_code(failure),'media_process_failed')
 
